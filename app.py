@@ -16,9 +16,10 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PORT = int(os.environ.get("PANO_PORT", "3003"))
 ADRES = os.environ.get("PANO_ADRES", "0.0.0.0")
@@ -53,6 +54,7 @@ DOSYA_DIZIN = os.path.join(VERI, "dosyalar")
 DOSYA_MAX = 50 * 1024 * 1024          # tek dosya
 DOSYA_TOPLAM = 3 * 1024 ** 3           # sunucu diski dar: toplam sınır
 ACIKLAMA_HARF = 70
+BAGLANTI_HARF = 2000                   # bağlantı (Drive klasörü vb.): yalnız adres saklanır, içerik indirilmez
 GORUNTULENIR = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                 ".gif": "image/gif", ".webp": "image/webp", ".txt": "text/plain; charset=utf-8",
                 ".md": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8",
@@ -400,6 +402,88 @@ def dosya_yolu(did):
     return os.path.join(DOSYA_DIZIN, did)
 
 
+def baglanti_mi(d):
+    """Dosyalar listesindeki bağlantı kaydı: diskte dosyası yoktur."""
+    return d.get("tur") == "baglanti"
+
+
+def diskten_sil(d):
+    if baglanti_mi(d):
+        return
+    try:
+        os.remove(dosya_yolu(d["id"]))
+    except OSError:
+        pass
+
+
+def url_denetle(url):
+    """Yalnız http/https; boşluk ve görünmez harf yok. Temiz adresi döndürür."""
+    url = str(url or "").strip()
+    if not url:
+        raise Hata("Bağlantı boş")
+    if len(url) > BAGLANTI_HARF:
+        raise Hata(f"Bağlantı en çok {BAGLANTI_HARF} harf olabilir")
+    if any(c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Zs") for c in url):
+        raise Hata("Bağlantıda boşluk ya da görünmez harf olamaz")
+    p = urlparse(url)
+    if p.scheme.lower() not in ("http", "https") or not p.netloc:
+        raise Hata("Yalnız http:// ya da https:// ile başlayan bağlantı eklenir")
+    try:
+        p.port   # bozuk port: hata verir
+    except ValueError:
+        raise Hata("Bağlantı bozuk")
+    if not p.hostname:
+        raise Hata("Bağlantı bozuk")
+    return url
+
+
+def baglanti_basligi(url):
+    """Adresten okunur ad: Drive klasörü, Google tablo... yoksa alan adı + kısa yol."""
+    p = urlparse(url)
+    host = (p.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    yol = p.path or ""
+    if host == "drive.google.com":
+        if "/folders/" in yol:
+            return "Drive klasörü"
+        if "/file/" in yol or yol.rstrip("/") in ("/open", "/uc"):
+            return "Drive dosyası"
+        return "Google Drive"
+    if host == "docs.google.com":
+        for parca, ad in (("/document/", "Google doküman"), ("/spreadsheets/", "Google tablo"),
+                          ("/presentation/", "Google sunu"), ("/forms/", "Google form")):
+            if parca in yol + "/":
+                return ad
+    parcalar = [unquote(x) for x in yol.split("/") if x][:2]
+    kisa_yol = "/".join(parcalar)
+    if len(kisa_yol) > 40:
+        kisa_yol = kisa_yol[:39] + "…"
+    return (host + ("/" + kisa_yol if kisa_yol else ""))[:150] or "bağlantı"
+
+
+def _baglanti_ekle(url, kim, aciklama, sutun=None, ek=None):
+    """kilit içinde çağır; degisti() çağırmaz."""
+    url = url_denetle(url)
+    aciklama = " ".join(str(aciklama or "").split())
+    if len(aciklama) > ACIKLAMA_HARF:
+        raise Hata(f"Açıklama en çok {ACIKLAMA_HARF} harf olabilir")
+    kim = " ".join(str(kim or "").split())[:30] or "?"
+    t = D["tahtalar"]["dosya"]
+    d = {"id": yeni_id(), "tur": "baglanti", "url": url, "ad": baglanti_basligi(url), "boyut": 0,
+         "aciklama": aciklama, "kim": kim, "sutun": dosya_sutunu(t, sutun, kim), "zaman": simdi(), **(ek or {})}
+    t["dosyalar"].insert(0, d)
+    return d
+
+
+def baglanti_kaydet(url, kim, aciklama, sutun=None, ek=None):
+    """Bağlantıyı dosya gibi sütuna koyar (Telegram, ajan). İçerik indirilmez."""
+    with kilit:
+        d = _baglanti_ekle(url, kim, aciklama, sutun, ek)
+        degisti()
+    return d
+
+
 def alan_denetle(n):
     if n <= 0:
         raise Hata("Dosya boş")
@@ -499,12 +583,9 @@ def cope(oge):
     D["cop"].append(oge)
     dusen = D["cop"][:-COP_MAX]
     del D["cop"][:-COP_MAX]
-    for g in dusen:   # geri alınamayacak kadar eskiyen dosya diskten de kalkar
+    for g in dusen:   # geri alınamayacak kadar eskiyen dosya diskten de kalkar (bağlantının diski yok)
         if g["tur"] == "dosya":
-            try:
-                os.remove(dosya_yolu(g["dosya"]["id"]))
-            except OSError:
-                pass
+            diskten_sil(g["dosya"])
 
 
 def cizim_denetle(c):
@@ -541,7 +622,7 @@ def kisa(s, n=40):
 
 
 def islem(o):
-    """Tahtayı değiştirir. Kullanıcıya gösterilecek bir mesaj varsa döndürür."""
+    """Tahtayı değiştirir. Kullanıcıya gösterilecek bir mesaj (str) ya da yanıta eklenecek alanlar (dict) döndürür."""
     tip = o.get("tip")
     ad = o.get("tahta")
     if tuval_islem(o):   # karalama tuvali: KARALAMA bölümü
@@ -700,7 +781,7 @@ def islem(o):
             return f"Geri geldi: “{kisa(k['metin'])}” ({nerede} / {sutun_adi(t, k['sutun'])})"
         elif g["tur"] == "dosya":
             d = g["dosya"]
-            if not os.path.exists(dosya_yolu(d["id"])):
+            if not baglanti_mi(d) and not os.path.exists(dosya_yolu(d["id"])):
                 raise Hata("Dosya diskten silinmiş, geri gelemez")
             if d["sutun"] not in DOSYA_KUTU and not any(s["id"] == d["sutun"] for s in t["sutunlar"]):
                 d["sutun"] = dosya_sutunu(t, None, d["kim"])
@@ -741,6 +822,10 @@ def islem(o):
             else:
                 d.pop("kutu_zaman", None)
             d.setdefault("gecmis", []).append({"ne": ne, "yer": hedef, "zaman": simdi()})
+
+    elif tip == "baglanti_ekle":   # {url, kim, aciklama, sutun}: Drive klasörü vb. dosya gibi sütuna
+        d = _baglanti_ekle(o.get("url"), o.get("kim"), o.get("aciklama"), o.get("sutun"))
+        return {"id": d["id"], "ad": d["ad"]}
 
     elif tip == "dosya_sil":
         t = D["tahtalar"]["dosya"]
@@ -865,10 +950,7 @@ def cop_kutusu_temizle():
     eski = [d for d in t["dosyalar"] if d["sutun"] == "cop" and d.get("kutu_zaman", d["zaman"]) < sinir]
     for d in eski:
         t["dosyalar"].remove(d)
-        try:
-            os.remove(dosya_yolu(d["id"]))
-        except OSError:
-            pass
+        diskten_sil(d)
         D["arsiv"].append({"tahta": "dosya", "dosya": d, "neden": "copte_suresi_doldu", "zaman": simdi()})
     return bool(eski)
 
@@ -893,10 +975,18 @@ def tarih_ek(k):
     return f" (tarih: {k['tarih']})"
 
 
+def dosya_satiri(d):
+    if baglanti_mi(d):
+        return (f"- {d['aciklama'] or '(açıklama yok)'} | {d['ad']} | {d['kim']}, "
+                f"{saat(d['zaman'])}, bağlantı | {d['url']}")
+    return (f"- {d['aciklama'] or '(açıklama yok)'} | {d['ad']} | {d['kim']}, "
+            f"{saat(d['zaman'])}, {boyut_yazi(d['boyut'])} | /api/dosya/{d['id']}")
+
+
 def metin_ozet():
     satir = [f"# Khipu ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')})",
              "Kartlardaki (tarih: ...) deadline ya da tarih aralığıdır. [x] = üstü çizili (yapıldı sayılır).",
-             "Dosya indirmek: GET /api/dosya/<id>"]
+             "Dosya indirmek: GET /api/dosya/<id>. Bağlantılar (Drive klasörü vb.) adresiyle yazılır, içerikleri Khipu'da değil."]
     for t in D["tahtalar"].values():
         satir.append(f"\n## {t['ad']}")
         if t.get("tuval"):   # karalama tuvali: KARALAMA bölümü
@@ -909,14 +999,12 @@ def metin_ozet():
                     continue
                 satir.append(f"### {s['ad']} ({len(ds)})")
                 for d in ds:
-                    satir.append(f"- {d['aciklama'] or '(açıklama yok)'} | {d['ad']} | {d['kim']}, "
-                                 f"{saat(d['zaman'])}, {boyut_yazi(d['boyut'])} | /api/dosya/{d['id']}")
+                    satir.append(dosya_satiri(d))
             ar = [d for d in t["dosyalar"] if d["sutun"] == "arsiv"]
             if ar:
                 satir.append(f"### Arşiv ({len(ar)})")
                 for d in ar:
-                    satir.append(f"- {d['aciklama'] or '(açıklama yok)'} | {d['ad']} | {d['kim']}, "
-                                 f"{saat(d['zaman'])}, {boyut_yazi(d['boyut'])} | /api/dosya/{d['id']}")
+                    satir.append(dosya_satiri(d))
             if not any(d["sutun"] != "cop" for d in t["dosyalar"]):
                 satir.append("(boş)")
             continue
@@ -1396,6 +1484,18 @@ class Isleyici(BaseHTTPRequestHandler):
                 d = dict(dosya_bul(did))
             except Hata:
                 return self.cevap(404, {"hata": "Dosya yok"})
+        if baglanti_mi(d):   # bağlantı: diskte dosya yok, adrese yönlendir (adres kayıtta denetlendi)
+            try:
+                hedef = url_denetle(d.get("url"))
+            except Hata:
+                return self.cevap(404, {"hata": "Bağlantı bozuk"})
+            self.send_response(302)
+            self.send_header("Location", quote(hedef, safe=":/?#[]@!$&'()*+,;=%~"))
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            return
         yol = dosya_yolu(did)
         if not os.path.exists(yol):
             return self.cevap(404, {"hata": "Dosya diskte yok"})
@@ -1494,9 +1594,10 @@ class Isleyici(BaseHTTPRequestHandler):
                 raise Hata("JSON nesnesi bekleniyor")
             with kilit:
                 if yol == "/api/islem":
-                    mesaj = islem(o)
+                    sonuc = islem(o)
                     degisti()
-                    return self.cevap(200, {"ok": True, "surum": D["surum"], **({"mesaj": mesaj} if mesaj else {})})
+                    ek = sonuc if isinstance(sonuc, dict) else ({"mesaj": sonuc} if sonuc else {})
+                    return self.cevap(200, {"ok": True, "surum": D["surum"], **ek})
                 if yol == "/api/serit":
                     s = serit_ekle(o)
                     degisti()
