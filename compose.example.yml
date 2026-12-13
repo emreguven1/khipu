@@ -1,0 +1,24 @@
+# Örnek: yalnız özel ağ adresine bağlayın (ör. Tailscale IP'si), internete açmayın.
+services:
+  khipu:
+    image: python:3.13-slim
+    restart: unless-stopped
+    command: ["python", "-u", "/app/app.py"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "100.x.y.z:3003:3003"          # özel ağ adresi
+    volumes:
+      - ./app:/app:ro                 # app.py, khipu_tg.py, index.html
+      - ./veri:/veri                  # durum + yüklenen dosyalar
+      - ./gizli:/gizli:ro             # telegram_token (isteğe bağlı)
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      KHIPU_KISILER: "Ali,Ayşe,Can"
+      KHIPU_EKIP: "EKİP"
+      # TELEGRAM_CHAT_ID: "-100..."
+      # KHIPU_ADRES: "http://100.x.y.z:3003"
+    mem_limit: 128m
+    pids_limit: 128

@@ -1,0 +1,1069 @@
+#!/usr/bin/env python3
+"""Khipu: ofis tahtası gibi ortak not panosu.
+
+Yalnız standart kitaplık. Durum tek JSON dosyasında (/veri/pano.json),
+değişiklikler tüm açık ekranlara SSE ile anında gider. Ajanlar yalnız
+şeride yazar (POST /api/serit), tahtayı düz metin okur (GET /api/metin).
+"""
+import datetime
+from html import escape as html_kacis
+import json
+import os
+import queue
+import re
+import shutil
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlparse
+
+PORT = int(os.environ.get("PANO_PORT", "3003"))
+ADRES = os.environ.get("PANO_ADRES", "0.0.0.0")
+VERI = os.environ.get("PANO_VERI", "/veri")
+# kişi sütunları yalnız ilk kurulumda kullanılır; sonra tahtadan değiştirilir
+KISILER = [a.strip() for a in os.environ.get("KHIPU_KISILER", "Kişi 1,Kişi 2,Kişi 3").split(",") if a.strip()]
+EKIP = os.environ.get("KHIPU_EKIP", "EKİP")
+STATIK = os.path.dirname(os.path.abspath(__file__))
+DOSYA = os.path.join(VERI, "pano.json")
+GUNLUK = os.path.join(VERI, "gunluk")
+TZ = datetime.timezone(datetime.timedelta(hours=3))
+
+SUTUN_KAP = 6          # tahta gibi: sütun dolunca bir şey silinir
+ASKIDA_KAP = 8
+KAPALI_GORUNUR = 12    # bitti / vazgeçtik: fazlası sessizce arşive
+ALT = ("askida", "bitti", "vazgectik")
+ALT_AD = {"askida": "Askıda", "bitti": "Bitti", "vazgectik": "Vazgeçtik"}
+SUTUN_MAX = 6
+KART_HARF = 90
+TARIH_HARF = 25
+SUTUN_HARF = 20
+SERIT_HARF = 200
+SERIT_MAX = 30
+SERIT_OMUR = 72 * 3600
+CIZIM_MAX = 800
+NOKTA_MAX = 4000
+YAZI_HARF = 60
+KART_RENK = ("sari", "yesil", "mavi", "pembe")
+CIZIM_RENK = ("siyah", "kirmizi", "mavi", "yesil")
+MAX_GOVDE = 1024 * 1024
+DOSYA_DIZIN = os.path.join(VERI, "dosyalar")
+DOSYA_MAX = 50 * 1024 * 1024          # tek dosya
+DOSYA_TOPLAM = 3 * 1024 ** 3           # sunucu diski dar: toplam sınır
+ACIKLAMA_HARF = 70
+GORUNTULENIR = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".gif": "image/gif", ".webp": "image/webp", ".txt": "text/plain; charset=utf-8",
+                ".md": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8",
+                ".json": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8"}
+COP_MAX = 30
+DOSYA_KUTU = {"arsiv": "Arşiv", "cop": "Çöp"}   # dosyalar için alt kutular
+COP_GUN = 30                                 # çöp kutusundaki dosya bu kadar gün sonra kalıcı silinir
+GUNLUK_TUT = 30
+
+kilit = threading.RLock()
+dinleyiciler = set()
+kirli = threading.Event()
+TG_AKTIF = False      # khipu_tg açınca True
+TG_BEKLEYEN = {}      # kart id -> {"z", "tur": yeni|degisti, "tahta"}: Telegram'a bildirilecek tarihler
+
+
+def tg_haber(tur, ad, k):
+    if TG_AKTIF and ad in ("gorev", "hedef") and k.get("tson"):
+        onceki = TG_BEKLEYEN.get(k["id"])
+        TG_BEKLEYEN[k["id"]] = {"z": time.time(), "tur": onceki["tur"] if onceki else tur, "tahta": ad}
+
+
+class Hata(Exception):
+    pass
+
+
+def yeni_id():
+    return uuid.uuid4().hex[:10]
+
+
+def simdi():
+    return int(time.time())
+
+
+def bos_durum():
+    def sutunlar(adlar):
+        return [{"id": yeni_id(), "ad": a} for a in adlar]
+
+    return {
+        "surum": 0,
+        "tahtalar": {
+            "gorev": {"ad": "Kim ne yapıyor", "kartli": True,
+                      "sutunlar": sutunlar(KISILER + ["Ortak"]),
+                      "kartlar": [], "cizimler": []},
+            "hedef": {"ad": "Ortak hedefler", "kartli": True, "tarihli": True, "kap": 8,
+                      "sutunlar": sutunlar(["Hedefler", "Aklımızda"]),
+                      "kartlar": [], "cizimler": []},
+            "karalama": {"ad": "Karalama", "kartli": False,
+                         "sutunlar": [], "kartlar": [], "cizimler": []},
+            "dosya": dosya_tahtasi_bos(),
+        },
+        "serit": [],
+        "arsiv": [],
+        "cop": [],
+    }
+
+
+def dosya_tahtasi_bos():
+    return {"ad": "Dosyalar", "kartli": False, "dosyali": True,
+            "sutunlar": [{"id": yeni_id(), "ad": a} for a in KISILER + ["Ortak", "Ajanlar"]],
+            "kartlar": [], "cizimler": [], "dosyalar": []}
+
+
+# ---------- yazının içinden tarih tanıma ----------
+# "Rapor 22 aralık", "12-17 aralık", "12 aralık - 5 ocak", "ocak sonu", "Konferans ocakta",
+# "ocağa kadar", "@18.12", "15.12–10.01" -> kartın tarih alanı; yazıdan çıkarılır.
+
+AY_ADI = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos",
+          "Eylül", "Ekim", "Kasım", "Aralık"]
+AY_YONELME = ["Ocak'a", "Şubat'a", "Mart'a", "Nisan'a", "Mayıs'a", "Haziran'a", "Temmuz'a",
+              "Ağustos'a", "Eylül'e", "Ekim'e", "Kasım'a", "Aralık'a"]
+AY_TAM = {"ocak": 1, "ocağ": 1, "şubat": 2, "subat": 2, "mart": 3, "nisan": 4, "mayıs": 5, "mayis": 5,
+          "haziran": 6, "temmuz": 7, "ağustos": 8, "agustos": 8, "eylül": 9, "eylul": 9, "ekim": 10,
+          "kasım": 11, "kasim": 11, "aralık": 12, "aralik": 12, "aralığ": 12, "araliğ": 12}
+AY_KISA = {"oca": 1, "şub": 2, "sub": 2, "mar": 3, "nis": 4, "may": 5, "haz": 6, "tem": 7,
+           "ağu": 8, "agu": 8, "eyl": 9, "kas": 11}   # "ara", "eki" bilerek yok: gündelik kelime
+NITELIK = {"başı": "başı", "başında": "başı", "ortası": "ortası", "ortasında": "ortası",
+           "sonu": "sonu", "sonunda": "sonu"}
+
+
+def _secenek(d):
+    return "|".join(sorted(map(re.escape, d), key=len, reverse=True))
+
+
+_TAM = _secenek(AY_TAM)
+_AY = rf"((?:{_TAM})|(?:{_secenek(AY_KISA)})(?!\w))"   # kısaltma ancak tek başına: "3 ara" evet, "3 araç" hayır
+_EK = r"(?:['’]?[a-zçğıöşü]*)"                        # 'ta, 'de, -ya ...
+_SOL = r"(?<![\w.])(@?)"
+_YIL = r"(?:\s+(\d{4}))?"
+_TIRE = r"\s*[-–—]\s*"
+_GUN = r"(\d{1,2})"
+TARIH_DESEN = [
+    ("capraz", re.compile(rf"{_SOL}{_GUN}\s*{_AY}\.?{_EK}{_YIL}{_TIRE}{_GUN}\s*{_AY}\.?{_EK}{_YIL}(?!\w)")),
+    ("aralik", re.compile(rf"{_SOL}{_GUN}{_TIRE}{_GUN}\s*{_AY}\.?{_EK}{_YIL}(?!\w)")),
+    ("gun", re.compile(rf"{_SOL}{_GUN}\s*{_AY}\.?{_EK}{_YIL}(?!\w)")),
+    ("sayi", re.compile(rf"{_SOL}(\d{{1,2}})[./](\d{{1,2}})(?:[./](\d{{2,4}}))?"
+                        rf"(?:{_TIRE}(\d{{1,2}})[./](\d{{1,2}})(?:[./](\d{{2,4}}))?)?(?![\w.])")),
+    ("nitelik", re.compile(rf"{_SOL}({_TAM})\s+({_secenek(NITELIK)})(?!\w)")),
+    ("kadar", re.compile(rf"{_SOL}({_TAM})(?:['’]?(?:a|e|ya|ye))?\s+kadar(?!\w)")),
+    ("ay", re.compile(rf"{_SOL}({_TAM})(?:['’]?(?:ta|te|da|de)(?!\w)|\s+(?:ayında|ayı|içinde)(?!\w)|(?=\s*[.!]?\s*$))")),
+]
+
+
+def _ay_no(s):
+    return AY_TAM.get(s) or AY_KISA.get(s)
+
+
+def _gun_kur(g, a, yil, bugun):
+    """Gün+ay -> date. Yıl yazılmadıysa: 90 günden eski kalıyorsa gelecek yıl sayılır."""
+    import calendar
+    if not (1 <= a <= 12):
+        return None
+    y = int(yil) if yil else bugun.year
+    if y < 100:
+        y += 2000
+    if not (1 <= g <= calendar.monthrange(y, a)[1]):
+        return None
+    t = datetime.date(y, a, g)
+    if not yil and (bugun - t).days > 90:
+        try:
+            t = datetime.date(y + 1, a, g)
+        except ValueError:
+            return None
+    return t
+
+
+def _ay_sonu(y, a):
+    import calendar
+    return calendar.monthrange(y, a)[1]
+
+
+def _tarih_kur(tur, m, bugun):
+    g = m.groups()
+    at = g[0] == "@"
+    if tur == "gun":
+        gun, ay, yil = int(g[1]), _ay_no(g[2]), g[3]
+        t = _gun_kur(gun, ay, yil, bugun)
+        if not t:
+            return None
+        return {"yazi": f"{gun} {AY_ADI[ay - 1]}" + (f" {yil}" if yil else ""), "bas": t, "son": t}
+    if tur == "aralik":
+        g1, g2, ay, yil = int(g[1]), int(g[2]), _ay_no(g[3]), g[4]
+        b, s = _gun_kur(g1, ay, yil, bugun), _gun_kur(g2, ay, yil, bugun)
+        if not b or not s or g2 < g1:
+            return None
+        if s < b:
+            s = s.replace(year=b.year)
+        return {"yazi": f"{g1}–{g2} {AY_ADI[ay - 1]}", "bas": b, "son": s}
+    if tur == "capraz":
+        g1, a1, y1, g2, a2, y2 = int(g[1]), _ay_no(g[2]), g[3], int(g[4]), _ay_no(g[5]), g[6]
+        b, s = _gun_kur(g1, a1, y1, bugun), _gun_kur(g2, a2, y2, bugun)
+        if not b or not s:
+            return None
+        if s < b:
+            try:
+                s = s.replace(year=b.year + 1) if s.replace(year=b.year) < b else s.replace(year=b.year)
+            except ValueError:
+                return None
+        return {"yazi": f"{g1} {AY_ADI[a1 - 1]}–{g2} {AY_ADI[a2 - 1]}", "bas": b, "son": s}
+    if tur == "sayi":
+        g1, a1, y1, g2, a2, y2 = g[1], g[2], g[3], g[4], g[5], g[6]
+        if not at and (len(a1) < 2 or (a2 and len(a2) < 2)):   # "1.5 milyon" tarih değil
+            return None
+        b = _gun_kur(int(g1), int(a1), y1, bugun)
+        if not b:
+            return None
+        yazi = f"{int(g1):02d}.{int(a1):02d}"
+        s = b
+        if g2:
+            s = _gun_kur(int(g2), int(a2), y2, bugun)
+            if not s:
+                return None
+            if s < b:
+                try:
+                    s = s.replace(year=b.year + 1) if s.replace(year=b.year) < b else s.replace(year=b.year)
+                except ValueError:
+                    return None
+            yazi += f"–{int(g2):02d}.{int(a2):02d}"
+        return {"yazi": yazi, "bas": b, "son": s}
+    ay = _ay_no(g[1])
+    ilk = _gun_kur(1, ay, None, bugun)
+    if not ilk:
+        return None
+    y = ilk.year
+    if tur == "nitelik":
+        n = NITELIK[g[2]]
+        a, z = {"başı": (1, 10), "ortası": (11, 20), "sonu": (21, _ay_sonu(y, ay))}[n]
+        return {"yazi": f"{AY_ADI[ay - 1]} {n}", "bas": datetime.date(y, ay, a), "son": datetime.date(y, ay, z)}
+    if tur == "kadar":
+        son = ilk - datetime.timedelta(days=1)
+        return {"yazi": f"{AY_YONELME[ay - 1]} kadar", "bas": None, "son": son}
+    return {"yazi": AY_ADI[ay - 1], "bas": ilk, "son": datetime.date(y, ay, _ay_sonu(y, ay))}
+
+
+def tarih_bul(metin, bugun=None):
+    """Yazının içinden ilk tarihi bulur. (temiz yazı, {'yazi','bas','son'} | None)"""
+    metin = str(metin or "")
+    bugun = bugun or datetime.datetime.now(TZ).date()
+    kucuk = metin.replace("İ", "i").replace("I", "ı").lower()
+    if len(kucuk) != len(metin):
+        return metin, None
+    for tur, desen in TARIH_DESEN:
+        for m in desen.finditer(kucuk):
+            b = _tarih_kur(tur, m, bugun)
+            if b:
+                kalan = metin[:m.start()] + " " + metin[m.end():]
+                kalan = re.sub(r"\s{2,}", " ", kalan).strip(" ,;:-–—@")
+                b["bas"] = b["bas"].isoformat() if b["bas"] else None
+                b["son"] = b["son"].isoformat()
+                return kalan, b
+    return metin, None
+
+
+def tarih_coz(s):
+    """Ayrı verilmiş tarih metni (API). Tanınmazsa kısa serbest yazı olarak kalır."""
+    s = " ".join(str(s or "").split())
+    if not s:
+        return None
+    _, b = tarih_bul(s)
+    if b:
+        return b
+    if len(s) > TARIH_HARF:
+        raise Hata(f"Tarih en çok {TARIH_HARF} harf olabilir")
+    return {"yazi": s, "bas": None, "son": None}
+
+
+def tarih_uygula(k, b):
+    for a in ("tarih", "tbas", "tson"):
+        k.pop(a, None)
+    if b:
+        k["tarih"] = b["yazi"]
+        if b["son"]:
+            k["tson"] = b["son"]
+        if b["bas"]:
+            k["tbas"] = b["bas"]
+
+
+def kart_metni(o):
+    """İstekten (yazı, tarih) çıkarır: ayrı 'tarih' verildiyse o, yoksa yazının içinden."""
+    ham = str(o.get("metin") or "")
+    if o.get("tarih"):
+        return ham, tarih_coz(o["tarih"])
+    metin, b = tarih_bul(ham)
+    return (metin if metin.strip() else ham), b
+
+
+def gocur(d):
+    """Eski kayıtları güncel biçime getirir."""
+    tt = d["tahtalar"]
+    h = tt.get("hedef")
+    if h and not h["kartlar"] and [s["ad"] for s in h["sutunlar"]] == ["Bu ay", "Bu çeyrek", "Park"]:
+        h["sutunlar"] = [{"id": yeni_id(), "ad": "Hedefler"}, {"id": yeni_id(), "ad": "Aklımızda"}]
+    if h:
+        h.setdefault("tarihli", True)
+        h.setdefault("kap", 8)
+    g = tt.get("gorev")
+    if g and len(g["sutunlar"]) < SUTUN_MAX and not any(s["ad"].lower() == "ortak" for s in g["sutunlar"]):
+        g["sutunlar"].append({"id": yeni_id(), "ad": "Ortak"})
+    if "dosya" not in tt:
+        tt["dosya"] = dosya_tahtasi_bos()
+    for t in tt.values():
+        for k in t["kartlar"]:
+            if k.get("tarih") and "tson" not in k:
+                try:
+                    tarih_uygula(k, tarih_coz(k["tarih"]))
+                except Hata:
+                    pass
+            k.setdefault("gecmis", [{"ne": "eklendi", "z": k.get("zaman", simdi()), "yer": k["sutun"]}])
+    return d
+
+
+def yukle():
+    if os.path.exists(DOSYA):
+        with open(DOSYA, encoding="utf-8") as f:
+            return gocur(json.load(f))
+    return bos_durum()
+
+
+D = yukle()
+
+
+# ---------- yardımcılar ----------
+
+def temiz(s, n, ne="Not"):
+    s = " ".join(str(s or "").split())
+    if not s:
+        raise Hata(f"{ne} boş olamaz")
+    if len(s) > n:
+        raise Hata(f"{ne} en çok {n} harf olabilir ({len(s)} yazıldı)")
+    return s
+
+
+def olay(k, ne, **ek):
+    """Kartın gizli zaman kaydı: ne zaman eklendi, taşındı, silindi..."""
+    k.setdefault("gecmis", []).append({"ne": ne, "z": simdi(), **ek})
+
+
+def tahta(ad):
+    t = D["tahtalar"].get(ad)
+    if not t:
+        raise Hata("Böyle bir tahta yok")
+    return t
+
+
+def kartli(ad):
+    t = tahta(ad)
+    if not t["kartli"]:
+        raise Hata("Bu tahtada kart yok")
+    return t
+
+
+def sutunlu(ad):
+    t = tahta(ad)
+    if not (t.get("kartli") or t.get("dosyali")):
+        raise Hata("Bu tahtada sütun yok")
+    return t
+
+
+def katla(s):
+    return str(s or "").replace("İ", "i").replace("I", "ı").lower().strip()
+
+
+def dosya_bul(did):
+    for d in D["tahtalar"]["dosya"]["dosyalar"]:
+        if d["id"] == did:
+            return d
+    raise Hata("Dosya bulunamadı (başkası silmiş olabilir)")
+
+
+def dosya_yolu(did):
+    return os.path.join(DOSYA_DIZIN, did)
+
+
+def alan_denetle(n):
+    if n <= 0:
+        raise Hata("Dosya boş")
+    if n > DOSYA_MAX:
+        raise Hata(f"Dosya en çok {DOSYA_MAX // 1024 // 1024} MB olabilir")
+    with kilit:
+        kullanilan = sum(d["boyut"] for d in D["tahtalar"]["dosya"]["dosyalar"]) + \
+            sum(g["dosya"]["boyut"] for g in D["cop"] if g["tur"] == "dosya")
+    if kullanilan + n > DOSYA_TOPLAM:
+        raise Hata("Dosya alanı doldu (3 GB). Eskileri sil.")
+
+
+def dosya_kaydet_bayt(ad, bayt, kim, aciklama, sutun=None, ek=None):
+    """Bellekteki dosyayı kaydeder (Telegram). Tarayıcı/ajan yüklemesi akışla gelir: dosya_al."""
+    alan_denetle(len(bayt))
+    ad = os.path.basename(str(ad).replace("\\", "/")).strip()[:150] or "dosya"
+    os.makedirs(DOSYA_DIZIN, exist_ok=True)
+    did = yeni_id()
+    with open(dosya_yolu(did) + ".part", "wb") as f:
+        f.write(bayt)
+    os.replace(dosya_yolu(did) + ".part", dosya_yolu(did))
+    with kilit:
+        t = D["tahtalar"]["dosya"]
+        d = {"id": did, "ad": ad, "boyut": len(bayt), "aciklama": " ".join(str(aciklama or "").split()),
+             "kim": kim, "sutun": dosya_sutunu(t, sutun, kim), "zaman": simdi(), **(ek or {})}
+        t["dosyalar"].insert(0, d)
+        degisti()
+    return d
+
+
+def dosya_sutunu(t, sutun, kim):
+    """Dosya kimden geldiyse onun sütununa; tanınmayan gönderen (ajan) 'Ajanlar'a."""
+    if sutun and any(s["id"] == sutun for s in t["sutunlar"]):
+        return sutun
+    for s in t["sutunlar"]:
+        if katla(s["ad"]) == katla(kim):
+            return s["id"]
+    for s in t["sutunlar"]:
+        if katla(s["ad"]) in ("ajanlar", "ajan"):
+            return s["id"]
+    return t["sutunlar"][-1]["id"]
+
+
+def kart_bul(t, kid):
+    for k in t["kartlar"]:
+        if k["id"] == kid:
+            return k
+    raise Hata("Kart bulunamadı (başkası silmiş olabilir)")
+
+
+def sutun_adi(t, sid):
+    if sid in ALT:
+        return ALT_AD[sid]
+    for s in t["sutunlar"]:
+        if s["id"] == sid:
+            return s["ad"]
+    return None
+
+
+def kapasite_denetle(t, sid, haric=None):
+    if sutun_adi(t, sid) is None:
+        raise Hata("Sütun bulunamadı (başkası silmiş olabilir)")
+    kap = ASKIDA_KAP if sid == "askida" else (None if sid in ("bitti", "vazgectik") else t.get("kap", SUTUN_KAP))
+    if kap is None:
+        return
+    n = sum(1 for k in t["kartlar"] if k["sutun"] == sid and k["id"] != haric)
+    if n >= kap:
+        raise Hata(f"“{sutun_adi(t, sid)}” dolu ({kap}/{kap}). Önce bir şey sil ya da taşı.")
+
+
+def yerlestir(t, kart, sid, sira):
+    liste = t["kartlar"]
+    if kart in liste:
+        liste.remove(kart)
+    kart["sutun"] = sid
+    hedef = [k for k in liste if k["sutun"] == sid]
+    if sira is None or not isinstance(sira, int) or sira >= len(hedef):
+        liste.append(kart)
+    else:
+        liste.insert(liste.index(hedef[max(0, sira)]), kart)
+
+
+def kapali_kirp(ad, t):
+    for sid in ("bitti", "vazgectik"):
+        ks = [k for k in t["kartlar"] if k["sutun"] == sid]
+        fazla = len(ks) - KAPALI_GORUNUR
+        if fazla > 0:
+            for k in sorted(ks, key=lambda k: k.get("kapanis", 0))[:fazla]:
+                t["kartlar"].remove(k)
+                olay(k, "arsivlendi")
+                D["arsiv"].append({"tahta": ad, "kart": k, "neden": "eski", "zaman": simdi()})
+
+
+def cope(oge):
+    D["cop"].append(oge)
+    dusen = D["cop"][:-COP_MAX]
+    del D["cop"][:-COP_MAX]
+    for g in dusen:   # geri alınamayacak kadar eskiyen dosya diskten de kalkar
+        if g["tur"] == "dosya":
+            try:
+                os.remove(dosya_yolu(g["dosya"]["id"]))
+            except OSError:
+                pass
+
+
+def cizim_denetle(c):
+    if not isinstance(c, dict):
+        raise Hata("Çizim bozuk")
+    tip = c.get("tip")
+    renk = c.get("renk") if c.get("renk") in CIZIM_RENK else "siyah"
+    n = c.get("n")
+    if tip not in ("kalem", "ok", "yazi") or not isinstance(n, list) or not n or len(n) > NOKTA_MAX:
+        raise Hata("Çizim bozuk")
+    noktalar = []
+    for p in n:
+        if not (isinstance(p, list) and len(p) == 2):
+            raise Hata("Çizim bozuk")
+        x, y = (int(round(float(v))) for v in p)
+        noktalar.append([max(-50, min(1330, x)), max(-50, min(770, y))])
+    yeni = {"id": yeni_id(), "tip": tip, "renk": renk, "n": noktalar}
+    if tip == "kalem" and len(noktalar) < 2:
+        raise Hata("Çizim bozuk")
+    if tip == "ok":
+        if len(noktalar) != 2:
+            raise Hata("Ok iki noktalı olmalı")
+    if tip == "yazi":
+        yeni["n"] = noktalar[:1]
+        yeni["metin"] = temiz(c.get("metin"), YAZI_HARF, "Yazı")
+    return yeni
+
+
+# ---------- işlemler ----------
+
+def islem(o):
+    tip = o.get("tip")
+    ad = o.get("tahta")
+
+    if tip == "kart_ekle":
+        t = kartli(ad)
+        sid = o.get("sutun")
+        if sid in ("bitti", "vazgectik"):
+            raise Hata("Buraya yeni kart yazılmaz, sürükle")
+        kapasite_denetle(t, sid)
+        renk = o.get("renk") if o.get("renk") in KART_RENK else "sari"
+        metin, b = kart_metni(o)
+        k = {"id": yeni_id(), "metin": temiz(metin, KART_HARF), "renk": renk,
+             "cizili": False, "sutun": sid, "zaman": simdi()}
+        tarih_uygula(k, b)
+        olay(k, "eklendi", yer=sid)
+        tg_haber("yeni", ad, k)
+        yerlestir(t, k, sid, None)
+
+    elif tip == "kart_tasi":
+        t = kartli(ad)
+        k = kart_bul(t, o.get("id"))
+        sid = o.get("sutun")
+        eski = k["sutun"]
+        if sid != eski:
+            kapasite_denetle(t, sid, haric=k["id"])
+        yerlestir(t, k, sid, o.get("sira"))
+        if sid != eski:
+            olay(k, "tasindi", yer=sid, once=eski)
+        if sid in ("bitti", "vazgectik") and eski != sid:
+            k["kapanis"] = simdi()
+            kapali_kirp(ad, t)
+        elif sid not in ("bitti", "vazgectik"):
+            k.pop("kapanis", None)
+
+    elif tip == "kart_duzenle":
+        t = kartli(ad)
+        k = kart_bul(t, o.get("id"))
+        metin, b = kart_metni(o)
+        eski_tarih = (k.get("tbas"), k.get("tson"))
+        k["metin"] = temiz(metin, KART_HARF)
+        tarih_uygula(k, b)
+        olay(k, "duzenlendi")
+        if (k.get("tbas"), k.get("tson")) != eski_tarih:
+            tg_haber("degisti" if eski_tarih[1] else "yeni", ad, k)
+
+    elif tip == "kart_renk":
+        t = kartli(ad)
+        k = kart_bul(t, o.get("id"))
+        k["renk"] = o.get("renk") if o.get("renk") in KART_RENK else "sari"
+
+    elif tip == "kart_ciz":
+        t = kartli(ad)
+        k = kart_bul(t, o.get("id"))
+        k["cizili"] = not k.get("cizili")
+        olay(k, "ustu_cizildi" if k["cizili"] else "cizik_kalkti")
+
+    elif tip == "kart_sil":
+        t = kartli(ad)
+        k = kart_bul(t, o.get("id"))
+        t["kartlar"].remove(k)
+        olay(k, "silindi", yer=k["sutun"])
+        cope({"tur": "kart", "tahta": ad, "kart": k})
+        D["arsiv"].append({"tahta": ad, "kart": k, "neden": "silindi", "zaman": simdi()})
+
+    elif tip == "sutun_ekle":
+        t = sutunlu(ad)
+        if len(t["sutunlar"]) >= SUTUN_MAX:
+            raise Hata(f"En çok {SUTUN_MAX} sütun sığar")
+        t["sutunlar"].append({"id": yeni_id(), "ad": temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")})
+
+    elif tip == "sutun_adi":
+        t = sutunlu(ad)
+        for s in t["sutunlar"]:
+            if s["id"] == o.get("id"):
+                s["ad"] = temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")
+                break
+        else:
+            raise Hata("Sütun bulunamadı")
+
+    elif tip == "sutun_sil":
+        t = sutunlu(ad)
+        sid = o.get("id")
+        if any(k["sutun"] == sid for k in t["kartlar"] + t.get("dosyalar", [])):
+            raise Hata("Önce sütundakileri taşı ya da sil")
+        once = len(t["sutunlar"])
+        t["sutunlar"] = [s for s in t["sutunlar"] if s["id"] != sid]
+        if len(t["sutunlar"]) == once:
+            raise Hata("Sütun bulunamadı")
+
+    elif tip == "cizim_ekle":
+        t = tahta(ad)
+        if len(t["cizimler"]) >= CIZIM_MAX:
+            raise Hata("Tahta çizimle doldu, biraz sil")
+        t["cizimler"].append(cizim_denetle(o.get("cizim")))
+
+    elif tip == "cizim_guncelle":
+        # oku taşı / yönünü çevir / uzat-kısalt
+        t = tahta(ad)
+        c = next((c for c in t["cizimler"] if c["id"] == o.get("id")), None)
+        if not c:
+            raise Hata("Çizim bulunamadı (başkası silmiş olabilir)")
+        yeni = cizim_denetle({"tip": c["tip"], "renk": c["renk"], "n": o.get("n"), "metin": c.get("metin")})
+        if c["tip"] in ("ok", "yazi"):
+            c["n"] = yeni["n"]
+        else:
+            raise Hata("Yalnız ok ve yazı taşınır")
+
+    elif tip == "cizim_sil":
+        t = tahta(ad)
+        for c in t["cizimler"]:
+            if c["id"] == o.get("id"):
+                t["cizimler"].remove(c)
+                cope({"tur": "cizim", "tahta": ad, "cizimler": [c]})
+                break
+        else:
+            raise Hata("Çizim zaten silinmiş")
+
+    elif tip == "cizim_temizle":
+        t = tahta(ad)
+        if not t["cizimler"]:
+            raise Hata("Silinecek çizim yok")
+        cope({"tur": "cizim", "tahta": ad, "cizimler": t["cizimler"]})
+        t["cizimler"] = []
+
+    elif tip == "geri_al":
+        if not D["cop"]:
+            raise Hata("Geri alınacak bir şey yok")
+        g = D["cop"].pop()
+        t = D["tahtalar"].get(g["tahta"])
+        if not t:
+            raise Hata("Tahta artık yok")
+        if g["tur"] == "kart":
+            k = g["kart"]
+            if sutun_adi(t, k["sutun"]) is None:
+                k["sutun"] = t["sutunlar"][0]["id"] if t["sutunlar"] else "askida"
+            t["kartlar"].append(k)
+            olay(k, "geri_getirildi", yer=k["sutun"])
+            D["arsiv"] = [a for a in D["arsiv"] if not (a["neden"] == "silindi" and a.get("kart", {}).get("id") == k["id"])]
+        elif g["tur"] == "dosya":
+            d = g["dosya"]
+            if not os.path.exists(dosya_yolu(d["id"])):
+                raise Hata("Dosya diskten silinmiş, geri gelemez")
+            if d["sutun"] not in DOSYA_KUTU and not any(s["id"] == d["sutun"] for s in t["sutunlar"]):
+                d["sutun"] = dosya_sutunu(t, None, d["kim"])
+            t["dosyalar"].append(d)
+            t["dosyalar"].sort(key=lambda x: -x["zaman"])
+            D["arsiv"] = [a for a in D["arsiv"] if not (a["neden"] == "silindi" and a.get("dosya", {}).get("id") == d["id"])]
+        else:
+            t["cizimler"].extend(g["cizimler"])
+
+    elif tip == "dosya_aciklama":
+        d = dosya_bul(o.get("id"))
+        a = " ".join(str(o.get("aciklama") or "").split())
+        if len(a) > ACIKLAMA_HARF:
+            raise Hata(f"Açıklama en çok {ACIKLAMA_HARF} harf olabilir")
+        d["aciklama"] = a
+
+    elif tip == "dosya_tasi":
+        t = D["tahtalar"]["dosya"]
+        d = dosya_bul(o.get("id"))
+        hedef = o.get("sutun")
+        if hedef == "geri":
+            hedef = d.get("onceki") if any(s["id"] == d.get("onceki") for s in t["sutunlar"]) \
+                else dosya_sutunu(t, None, d.get("kim"))
+        if hedef not in DOSYA_KUTU and not any(s["id"] == hedef for s in t["sutunlar"]):
+            raise Hata("Sütun bulunamadı")
+        if hedef != d["sutun"]:
+            if d["sutun"] not in DOSYA_KUTU:
+                d["onceki"] = d["sutun"]
+            d["sutun"] = hedef
+            ne = {"arsiv": "arsive_kondu", "cop": "cope_atildi"}.get(hedef, "tasindi")
+            if hedef in DOSYA_KUTU:
+                d["kutu_zaman"] = simdi()
+            else:
+                d.pop("kutu_zaman", None)
+            d.setdefault("gecmis", []).append({"ne": ne, "yer": hedef, "zaman": simdi()})
+
+    elif tip == "dosya_sil":
+        t = D["tahtalar"]["dosya"]
+        d = dosya_bul(o.get("id"))
+        t["dosyalar"].remove(d)
+        cope({"tur": "dosya", "tahta": "dosya", "dosya": d})
+        D["arsiv"].append({"tahta": "dosya", "dosya": d, "neden": "silindi", "zaman": simdi()})
+
+    elif tip == "serit_sil":
+        D["serit"] = [s for s in D["serit"] if s["id"] != o.get("id")]
+
+    elif tip == "serit_tasi":
+        t = kartli(ad)
+        s = next((s for s in D["serit"] if s["id"] == o.get("id")), None)
+        if not s:
+            raise Hata("Ajan notu bulunamadı")
+        sid = o.get("sutun")
+        if sid in ("bitti", "vazgectik"):
+            raise Hata("Ajan notunu önce bir sütuna ya da Askıda'ya al")
+        kapasite_denetle(t, sid)
+        metin = s["metin"] if len(s["metin"]) <= KART_HARF else s["metin"][:KART_HARF - 1] + "…"
+        k = {"id": yeni_id(), "metin": metin, "renk": "mavi", "cizili": False,
+             "sutun": sid, "zaman": simdi(), "kaynak": s["kim"]}
+        olay(k, "eklendi", yer=sid, ajan=s["kim"], ajan_zaman=s["zaman"])
+        yerlestir(t, k, sid, o.get("sira"))
+        D["serit"].remove(s)
+
+    else:
+        raise Hata("Bilinmeyen işlem")
+
+
+def serit_ekle(o):
+    kim = temiz(o.get("kim"), 30, "Ajan adı")
+    metin = temiz(o.get("metin"), SERIT_HARF, "Not")
+    seviye = "uyari" if o.get("seviye") == "uyari" else "bilgi"
+    s = {"id": yeni_id(), "kim": kim, "metin": metin, "seviye": seviye, "zaman": simdi()}
+    D["serit"].insert(0, s)
+    del D["serit"][SERIT_MAX:]
+    return s
+
+
+def serit_bayat_temizle():
+    sinir = simdi() - SERIT_OMUR
+    once = len(D["serit"])
+    D["serit"] = [s for s in D["serit"] if s["zaman"] >= sinir]
+    return len(D["serit"]) != once
+
+
+# ---------- yayın ve kayıt ----------
+
+def genel():
+    return {
+        "surum": D["surum"],
+        "tahtalar": D["tahtalar"],
+        "serit": D["serit"],
+        "cop_sayisi": len(D["cop"]),
+        "sinir": {"sutun": SUTUN_KAP, "askida": ASKIDA_KAP, "kart_harf": KART_HARF,
+                  "sutun_max": SUTUN_MAX, "yazi_harf": YAZI_HARF, "tarih_harf": TARIH_HARF,
+                  "aciklama_harf": ACIKLAMA_HARF, "dosya_max": DOSYA_MAX},
+    }
+
+
+def degisti():
+    D["surum"] += 1
+    kirli.set()
+    veri = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
+    for q in list(dinleyiciler):
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            q.put_nowait(veri)
+        except queue.Full:
+            pass
+
+
+def kaydedici():
+    while True:
+        kirli.wait()
+        time.sleep(1)
+        kirli.clear()
+        with kilit:
+            veri = json.dumps(D, ensure_ascii=False)
+        gecici = DOSYA + ".gecici"
+        with open(gecici, "w", encoding="utf-8") as f:
+            f.write(veri)
+        os.replace(gecici, DOSYA)
+        os.makedirs(GUNLUK, exist_ok=True)
+        gun = os.path.join(GUNLUK, datetime.datetime.now(TZ).strftime("pano-%Y%m%d.json"))
+        if not os.path.exists(gun):
+            shutil.copyfile(DOSYA, gun)
+            eskiler = sorted(f for f in os.listdir(GUNLUK) if f.startswith("pano-"))
+            for f in eskiler[:-GUNLUK_TUT]:
+                os.remove(os.path.join(GUNLUK, f))
+
+
+def bekci():
+    while True:
+        time.sleep(300)
+        with kilit:
+            a = serit_bayat_temizle()
+            b = cop_kutusu_temizle()
+            if a or b:
+                degisti()
+
+
+def cop_kutusu_temizle():
+    """Çöp kutusunda COP_GUN günü dolan dosya diskten silinir; kaydı gizli arşivde kalır."""
+    t = D["tahtalar"].get("dosya")
+    if not t:
+        return False
+    sinir = simdi() - COP_GUN * 86400
+    eski = [d for d in t["dosyalar"] if d["sutun"] == "cop" and d.get("kutu_zaman", d["zaman"]) < sinir]
+    for d in eski:
+        t["dosyalar"].remove(d)
+        try:
+            os.remove(dosya_yolu(d["id"]))
+        except OSError:
+            pass
+        D["arsiv"].append({"tahta": "dosya", "dosya": d, "neden": "copte_suresi_doldu", "zaman": simdi()})
+    return bool(eski)
+
+
+# ---------- ajanlar için düz metin ----------
+
+def saat(z):
+    return datetime.datetime.fromtimestamp(z, TZ).strftime("%d.%m %H:%M")
+
+
+def boyut_yazi(n):
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, round(n / 1024))} KB"
+
+
+def tarih_ek(k):
+    if not k.get("tarih"):
+        return ""
+    if k.get("tbas") and k.get("tbas") != k.get("tson"):
+        return f" (tarih: {k['tarih']} = {k['tbas']}..{k['tson']})"
+    if k.get("tson"):
+        return f" (tarih: {k['tarih']} = {k['tson']})"
+    return f" (tarih: {k['tarih']})"
+
+
+def metin_ozet():
+    satir = [f"# Khipu ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')})",
+             "Kartlardaki (tarih: ...) deadline ya da tarih aralığıdır. [x] = üstü çizili (yapıldı sayılır).",
+             "Dosya indirmek: GET /api/dosya/<id>"]
+    for t in D["tahtalar"].values():
+        satir.append(f"\n## {t['ad']}")
+        if t.get("dosyali"):
+            for s in t["sutunlar"]:
+                ds = [d for d in t["dosyalar"] if d["sutun"] == s["id"]]
+                if not ds:
+                    continue
+                satir.append(f"### {s['ad']} ({len(ds)})")
+                for d in ds:
+                    satir.append(f"- {d['aciklama'] or '(açıklama yok)'} | {d['ad']} | {d['kim']}, "
+                                 f"{saat(d['zaman'])}, {boyut_yazi(d['boyut'])} | /api/dosya/{d['id']}")
+            ar = [d for d in t["dosyalar"] if d["sutun"] == "arsiv"]
+            if ar:
+                satir.append(f"### Arşiv ({len(ar)})")
+                for d in ar:
+                    satir.append(f"- {d['aciklama'] or '(açıklama yok)'} | {d['ad']} | {d['kim']}, "
+                                 f"{saat(d['zaman'])}, {boyut_yazi(d['boyut'])} | /api/dosya/{d['id']}")
+            if not any(d["sutun"] != "cop" for d in t["dosyalar"]):
+                satir.append("(boş)")
+            continue
+        if t["kartli"]:
+            for sid, ad in [(s["id"], s["ad"]) for s in t["sutunlar"]] + [(a, ALT_AD[a]) for a in ALT]:
+                ks = [k for k in t["kartlar"] if k["sutun"] == sid]
+                if not ks and sid in ALT:
+                    continue
+                satir.append(f"### {ad} ({len(ks)})")
+                for k in ks:
+                    ek = tarih_ek(k) + (f" (ajan: {k['kaynak']})" if k.get("kaynak") else "")
+                    satir.append(f"- {'[x] ' if k.get('cizili') else ''}{k['metin']}{ek}")
+        yazilar = [c["metin"] for c in t["cizimler"] if c["tip"] == "yazi"]
+        if t["cizimler"]:
+            satir.append(f"Çizim: {len(t['cizimler'])} öğe" + (f"; üstündeki yazılar: {' | '.join(yazilar)}" if yazilar else ""))
+    satir.append("\n## Ajan şeridi")
+    for s in D["serit"]:
+        satir.append(f"- [{saat(s['zaman'])}] {s['kim']}{' (uyarı)' if s['seviye'] == 'uyari' else ''}: {s['metin']}")
+    if not D["serit"]:
+        satir.append("(boş)")
+    return "\n".join(satir) + "\n"
+
+
+# ---------- HTTP ----------
+
+class Isleyici(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "pano/1"
+
+    def log_message(self, *a):
+        pass
+
+    def cevap(self, kod, govde, tur="application/json; charset=utf-8"):
+        if isinstance(govde, (dict, list)):
+            govde = json.dumps(govde, ensure_ascii=False)
+        b = govde.encode("utf-8") if isinstance(govde, str) else govde
+        self.send_response(kod)
+        self.send_header("Content-Type", tur)
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def govde(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_GOVDE:
+            raise Hata("İstek çok büyük")
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            raise Hata("JSON bekleniyor")
+
+    def do_GET(self):
+        yol = urlparse(self.path).path
+        if yol in ("/", "/index.html"):
+            with open(os.path.join(STATIK, "index.html"), "rb") as f:
+                sayfa = f.read().replace(b"__EKIP__", html_kacis(EKIP).encode())
+                return self.cevap(200, sayfa, "text/html; charset=utf-8")
+        if yol == "/api/durum":
+            with kilit:
+                return self.cevap(200, genel())
+        if yol == "/api/metin":
+            with kilit:
+                return self.cevap(200, metin_ozet(), "text/plain; charset=utf-8")
+        if yol == "/saglik":
+            return self.cevap(200, {"ok": True, "surum": D["surum"]})
+        if yol == "/api/akis":
+            return self.akis()
+        if yol.startswith("/api/dosya/"):
+            return self.dosya_ver(yol.rsplit("/", 1)[1], "indir=1" in (urlparse(self.path).query or ""))
+        self.cevap(404, {"hata": "yok"})
+
+    def dosya_ver(self, did, indir=False):
+        if not re.fullmatch(r"[0-9a-f]{10}", did):
+            return self.cevap(404, {"hata": "yok"})
+        with kilit:
+            try:
+                d = dict(dosya_bul(did))
+            except Hata:
+                return self.cevap(404, {"hata": "Dosya yok"})
+        yol = dosya_yolu(did)
+        if not os.path.exists(yol):
+            return self.cevap(404, {"hata": "Dosya diskte yok"})
+        tur = GORUNTULENIR.get(os.path.splitext(d["ad"])[1].lower())
+        self.send_response(200)
+        self.send_header("Content-Type", tur or "application/octet-stream")
+        self.send_header("Content-Length", str(os.path.getsize(yol)))
+        self.send_header("Content-Disposition", f"{'inline' if tur and not indir else 'attachment'}; filename*=UTF-8''{quote(d['ad'])}")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox")
+        self.end_headers()
+        with open(yol, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def dosya_al(self):
+        """POST /api/dosya?ad=..&kim=..&aciklama=..[&sutun=..], gövde = dosyanın kendisi."""
+        q = parse_qs(urlparse(self.path).query)
+        ilk = lambda a: (q.get(a) or [""])[0]
+        ad = os.path.basename(ilk("ad").replace("\\", "/")).strip()[:150] or "dosya"
+        kim = " ".join(ilk("kim").split())[:30] or "?"
+        aciklama = " ".join(ilk("aciklama").split())
+        if len(aciklama) > ACIKLAMA_HARF:
+            raise Hata(f"Açıklama en çok {ACIKLAMA_HARF} harf olabilir")
+        n = int(self.headers.get("Content-Length") or -1)
+        alan_denetle(n)
+        t = D["tahtalar"]["dosya"]
+        os.makedirs(DOSYA_DIZIN, exist_ok=True)
+        did = yeni_id()
+        parca_yol = dosya_yolu(did) + ".part"
+        try:
+            with open(parca_yol, "wb") as f:
+                kalan = n
+                while kalan:
+                    p = self.rfile.read(min(1 << 20, kalan))
+                    if not p:
+                        raise Hata("Yükleme yarıda kesildi")
+                    f.write(p)
+                    kalan -= len(p)
+            os.replace(parca_yol, dosya_yolu(did))
+        except BaseException:
+            try:
+                os.remove(parca_yol)
+            except OSError:
+                pass
+            raise
+        with kilit:
+            d = {"id": did, "ad": ad, "boyut": n, "aciklama": aciklama, "kim": kim,
+                 "sutun": dosya_sutunu(t, ilk("sutun"), kim), "zaman": simdi()}
+            t["dosyalar"].insert(0, d)
+            degisti()
+        return self.cevap(201, {"ok": True, "id": did})
+
+    def akis(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        q = queue.Queue(maxsize=1)
+        with kilit:
+            ilk = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
+            dinleyiciler.add(q)
+        try:
+            self.wfile.write(f"retry: 2000\ndata: {ilk}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                try:
+                    m = f"data: {q.get(timeout=20)}\n\n"
+                except queue.Empty:
+                    m = ": nabiz\n\n"
+                self.wfile.write(m.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            dinleyiciler.discard(q)
+
+    def do_POST(self):
+        yol = urlparse(self.path).path
+        if yol == "/api/dosya":
+            try:
+                return self.dosya_al()
+            except Hata as h:
+                self.close_connection = True
+                return self.cevap(400, {"hata": str(h)})
+            except ValueError:
+                self.close_connection = True
+                return self.cevap(400, {"hata": "İstek bozuk"})
+        try:
+            o = self.govde()
+            if not isinstance(o, dict):
+                raise Hata("JSON nesnesi bekleniyor")
+            with kilit:
+                if yol == "/api/islem":
+                    islem(o)
+                    degisti()
+                    return self.cevap(200, {"ok": True, "surum": D["surum"]})
+                if yol == "/api/serit":
+                    s = serit_ekle(o)
+                    degisti()
+                    return self.cevap(201, {"ok": True, "id": s["id"]})
+            self.cevap(404, {"hata": "yok"})
+        except Hata as h:
+            self.cevap(400, {"hata": str(h)})
+        except (KeyError, TypeError, ValueError):
+            self.cevap(400, {"hata": "İstek bozuk"})
+
+
+def main():
+    os.makedirs(VERI, exist_ok=True)
+    threading.Thread(target=kaydedici, daemon=True).start()
+    threading.Thread(target=bekci, daemon=True).start()
+    kirli.set()  # ilk kayıt ya da biçim göçü hemen diske yazılsın
+    try:
+        import khipu_tg
+        khipu_tg.baslat(sys.modules[__name__])
+    except Exception as h:   # Telegram çökse de tahta çalışsın
+        print(f"[telegram] başlatılamadı: {h}", flush=True)
+    s = ThreadingHTTPServer((ADRES, PORT), Isleyici)
+    s.daemon_threads = True
+    print(f"pano dinliyor :{PORT}, veri {VERI}", flush=True)
+    s.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
