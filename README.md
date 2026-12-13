@@ -12,13 +12,20 @@ Kart yaz, sürükle, üstünü çiz, ok çek; ajanlar (yapay zekâ araçları) a
 | Sekme | Ne için |
 |---|---|
 | Kim ne yapıyor | Kişi sütunları + Ortak. Alt kutular: Askıda / Bitti / Vazgeçtik |
-| Ortak hedefler | Hedefler ve Aklımızda. Tarih kartın yazısından okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12` |
+| Ortak hedefler | Hedefler ve Aklımızda. Tarih kartın yazısından okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
 | Dosyalar | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: Arşiv / Çöp (30 gün) |
 | Karalama | Serbest çizim |
 
 Kartların oluşturulma, taşınma ve silinme zamanları gizli tutulur, ekranda gösterilmez (deadline ile karışmasın diye).
 
-Kısayollar: `1–4` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Ctrl+Z` geri al.
+Sütunlar: araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıklanınca adı değişir,
+başlıktaki `×` boş sütunu kaldırır. Dolu sütun silinmez; ekranda kaç kart/dosya olduğu söylenir.
+
+Kısayollar: `1–4` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Esc` yazma kutusundan çık ·
+`Ctrl+Z` geri al (silinen kart, çöpe atılan ya da silinen dosya, çizim; ne geri geldiği ekranda yazılır).
+
+Klavyeyle: `Tab` ile karta ya da dosyaya gel; `Enter` düzenle · `Boşluk` üstünü çiz · `← →` yan sütuna taşı ·
+`↑ ↓` sonraki kart · `R` renk · `Delete` sil (dosyada: çöpe at).
 
 ## Çalıştırma
 
@@ -57,6 +64,21 @@ curl -X POST "http://khipu:3003/api/dosya?ad=rapor.md&kim=Ajan&aciklama=Haftalı
 
 Ajan notları tahtaya yazılmaz; bir insan notu tahtaya sürükleyerek sahiplenir.
 `seviye` `bilgi` ya da `uyari` olabilir.
+
+## Test (sentetik kullanıcılar)
+
+`tests/personalar.py` sekiz sentetik kullanıcıyı gerçek arayüzde Playwright ile çalıştırır: ilk kez gelen fare
+kullanıcısı, yalnız klavye, 390 px telefon (dokunmatik), aynı anda iki kişi, dosyacı, tarihli hedef yazan, API
+ile çalışan ajan ve kaos (uzun yazı, emoji, HTML, sınırlar, geri al zinciri, sunucu yeniden başlatma).
+Her biri boş veriyle kendi sunucusunu açar; konsol hatası, düşen istek, kapanan düğme ve kesilen içerik de denetlenir.
+
+```sh
+pip install playwright && python -m playwright install chromium
+python tests/personalar.py                    # hepsi (~1 dk)
+python tests/personalar.py -p klavye,telefon  # bazıları; --goster tarayıcıyı açar
+```
+
+Ekran görüntüleri ve sunucu günlüğü `--cikti` dizinine yazılır. Çıkış kodu: hepsi geçtiyse 0.
 
 ## Telegram (isteğe bağlı)
 

@@ -1,0 +1,1260 @@
+#!/usr/bin/env python3
+"""Khipu persona testleri: sentetik kullanıcılar gerçek arayüzü Playwright ile kullanır.
+
+Her persona kendi geçici sunucusunu (boş veri dizini, boş port) açar, işini yapar,
+konsol hatalarını, başarısız istekleri, üst üste binen düğmeleri ve taşan içeriği toplar.
+
+    python tests/personalar.py                 # hepsi
+    python tests/personalar.py -p klavye,kaos  # yalnız bunlar
+    python tests/personalar.py --goster        # tarayıcıyı görerek
+
+Gerekenler: Python 3.10+, `pip install playwright`, `python -m playwright install chromium`.
+Ekran görüntüleri ve sunucu günlüğü --cikti dizinine yazılır (varsayılan: geçici dizin).
+"""
+import argparse
+import datetime
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KISILER = "Ali,Ayşe,Can"
+
+
+# ---------------------------------------------------------------- sunucu
+
+def bos_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Sunucu:
+    def __init__(self, cikti, ad):
+        self.port = bos_port()
+        self.veri = tempfile.mkdtemp(prefix=f"khipu-{ad}-")
+        self.gunluk_yolu = os.path.join(cikti, f"sunucu-{ad}.log")
+        self.gunluk = open(self.gunluk_yolu, "a", encoding="utf-8")
+        self.p = None
+        self.url = f"http://127.0.0.1:{self.port}/"
+
+    def baslat(self):
+        env = dict(os.environ, PANO_VERI=self.veri, PANO_PORT=str(self.port), PANO_ADRES="127.0.0.1",
+                   PYTHONUTF8="1", KHIPU_KISILER=KISILER, KHIPU_EKIP="DENEME", TELEGRAM_CHAT_ID="")
+        ek = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+        self.p = subprocess.Popen([sys.executable, "-u", os.path.join(KOK, "app.py")], cwd=KOK, env=env,
+                                  stdout=self.gunluk, stderr=subprocess.STDOUT, **ek)
+        son = time.time() + 15
+        while time.time() < son:
+            try:
+                self.api("saglik")
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise RuntimeError("sunucu açılmadı")
+
+    def durdur(self):
+        """Nazikçe durdurur (docker stop gibi); kapanmazsa öldürür."""
+        if self.p:
+            import signal
+            try:
+                self.p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
+                self.p.wait(5)
+            except (subprocess.TimeoutExpired, OSError):
+                self.p.kill()
+                self.p.wait(5)
+            self.p = None
+
+    def kapat(self):
+        self.durdur()
+        self.gunluk.close()
+        shutil.rmtree(self.veri, ignore_errors=True)
+
+    def hatalar(self):
+        """Sunucu günlüğündeki her Traceback'in son satırı (hata adı ve mesajı)."""
+        with open(self.gunluk_yolu, encoding="utf-8", errors="replace") as f:
+            satirlar = f.read().splitlines()
+        sonuc = []
+        for i, sat in enumerate(satirlar):
+            if sat.startswith("Traceback"):
+                j = i + 1
+                while j < len(satirlar) and (satirlar[j].startswith(" ") or not satirlar[j].strip()):
+                    j += 1
+                if j < len(satirlar):
+                    sonuc.append(satirlar[j])
+        return sonuc
+
+    def api(self, yol, govde=None, ham=None, yontem=None, basliklar=None, sure=5):
+        veri = ham if ham is not None else (json.dumps(govde).encode() if govde is not None else None)
+        r = urllib.request.Request(self.url + yol, data=veri, method=yontem or ("POST" if veri is not None else "GET"),
+                                   headers=basliklar or ({"Content-Type": "application/json"} if govde is not None else {}))
+        try:
+            with urllib.request.urlopen(r, timeout=sure) as c:
+                b = c.read()
+                kod, tur, hdr = c.status, c.headers.get("Content-Type", ""), dict(c.headers)
+        except urllib.error.HTTPError as h:
+            b, kod, tur, hdr = h.read(), h.code, h.headers.get("Content-Type", ""), dict(h.headers)
+        icerik = json.loads(b) if "json" in tur else (b.decode("utf-8", "replace") if "text" in tur else b)
+        return kod, icerik, hdr
+
+    def islem(self, **o):
+        return self.api("api/islem", o)
+
+    def durum(self):
+        return self.api("api/durum")[1]
+
+    def sutun_id(self, tahta, ad):
+        return next(s["id"] for s in self.durum()["tahtalar"][tahta]["sutunlar"] if s["ad"] == ad)
+
+
+# ---------------------------------------------------------------- sayfada denetimler
+
+DUZEN_JS = r"""
+() => {
+  const sonuc = {ortusme: [], kesik: [], tasma: [], kucukYazi: [], kucukHedef: []};
+  const ad = e => (e.className && e.className.baseVal === undefined ? "." + String(e.className).trim().split(/\s+/).join(".") : e.tagName)
+    + (e.textContent ? " '" + e.textContent.trim().slice(0, 24) + "'" : "");
+  const gorunur = e => { const s = getComputedStyle(e); return s.visibility !== "hidden" && s.display !== "none" && e.getClientRects().length; };
+  // elemanın görünen dikdörtgeni: kaydırma/kesme yapan atalarla kesişim
+  const gorunen = e => {
+    let r = e.getBoundingClientRect(), x1 = r.left, y1 = r.top, x2 = r.right, y2 = r.bottom;
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (s.overflow !== "visible" || s.overflowX !== "visible" || s.overflowY !== "visible") {
+        const q = a.getBoundingClientRect();
+        x1 = Math.max(x1, q.left); y1 = Math.max(y1, q.top); x2 = Math.min(x2, q.right); y2 = Math.min(y2, q.bottom);
+      }
+    }
+    x1 = Math.max(x1, 0); y1 = Math.max(y1, 0); x2 = Math.min(x2, innerWidth); y2 = Math.min(y2, innerHeight);
+    return x2 > x1 + 1 && y2 > y1 + 1 ? {x1, y1, x2, y2} : null;
+  };
+  // 1) tıklanabilir şeyin üstünü başka bir şey kapatıyor mu
+  for (const e of document.querySelectorAll("header button, .arac-bar button, #tahta button, #tahta a, #tahta input, aside button")) {
+    if (!gorunur(e)) continue;
+    const g = gorunen(e); if (!g) continue;
+    const x = (g.x1 + g.x2) / 2, y = (g.y1 + g.y2) / 2;
+    const ust = document.elementFromPoint(x, y);
+    if (ust && ust !== e && !e.contains(ust) && !ust.contains(e) && !ust.closest("#bildirim"))
+      sonuc.ortusme.push(ad(e) + " <- " + ad(ust));
+  }
+  // 2) kesilen içerik: overflow hidden olup içi taşan liste / kutu
+  for (const e of document.querySelectorAll("#tahta .liste, #tahta .dliste, #tahta .dcipler, #serit")) {
+    const s = getComputedStyle(e);
+    if (e.scrollHeight > e.clientHeight + 2 && !["auto", "scroll"].includes(s.overflowY) && e.children.length)
+      sonuc.kesik.push(ad(e).slice(0, 40) + ` (${e.scrollHeight}>${e.clientHeight})`);
+  }
+  // 3) kart üst alandan alttaki kutulara ya da yazma kutusuna taşıyor mu
+  for (const k of document.querySelectorAll("#tahta .ust .kart")) {
+    const g = gorunen(k); if (!g) continue;
+    const sut = k.closest(".sutun"), ekle = sut && sut.querySelector(".ekle-satir"), alt = document.querySelector("#tahta .alt");
+    for (const hedef of [ekle, alt]) {
+      if (!hedef) continue;
+      const q = hedef.getBoundingClientRect();
+      if (g.y2 > q.top + 2 && g.y1 < q.bottom && g.x2 > q.left && g.x1 < q.right) { sonuc.tasma.push(ad(k) + " -> " + ad(hedef).slice(0, 20)); break; }
+    }
+  }
+  // 4) okunmayacak kadar küçük yazı / dokunulamayacak kadar küçük hedef
+  for (const e of document.querySelectorAll("#tahta .kart .m, #tahta .dosya .acik, #tahta .baslik .ad")) {
+    if (!gorunur(e) || !gorunen(e)) continue;
+    const h = parseFloat(getComputedStyle(e).fontSize) * (e.getBoundingClientRect().height / e.offsetHeight || 1);
+    if (h < 9) sonuc.kucukYazi.push(ad(e).slice(0, 30) + " " + h.toFixed(1) + "px");
+  }
+  for (const e of document.querySelectorAll("#tahta button, header button, .arac-bar button")) {
+    if (!gorunur(e) || !gorunen(e)) continue;
+    const r = e.getBoundingClientRect();
+    if (Math.min(r.width, r.height) < 20) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
+  }
+  sonuc.yatayTasma = document.documentElement.scrollWidth > innerWidth + 1;
+  return sonuc;
+}
+"""
+
+
+class Persona:
+    ad = "?"
+    baslik = "?"
+
+    def __init__(self, pw, tarayici, cikti, goster):
+        self.pw, self.tarayici, self.cikti, self.goster = pw, tarayici, cikti, goster
+        self.basarisiz, self.ux, self.notlar = [], [], []
+        self.sunucu = Sunucu(cikti, self.ad)
+        self.sayfalar = []
+        self.yanitlar = []      # prompt/confirm sırası: (tür, değer)
+        self.dialoglar = []
+
+    # --- kayıt
+    def kontrol(self, kosul, mesaj):
+        if not kosul:
+            self.basarisiz.append(mesaj)
+        return kosul
+
+    def gozlem(self, mesaj):
+        if mesaj not in self.ux:
+            self.ux.append(mesaj)
+
+    def foto(self, sayfa, ad):
+        sayfa.screenshot(path=os.path.join(self.cikti, f"{self.ad}-{ad}.png"))
+
+    # --- tarayıcı
+    def sayfa(self, **ayar):
+        ayar.setdefault("viewport", {"width": 1440, "height": 900})
+        ctx = self.tarayici.new_context(accept_downloads=True, locale="tr-TR", **ayar)
+        s = ctx.new_page()
+        s.set_default_timeout(5000)
+        ad = f"s{len(self.sayfalar) + 1}"
+        s.on("console", lambda m: m.type == "error" and "status of 400" not in m.text and "net::ERR" not in m.text
+             and "fonts.g" not in m.text and self.basarisiz.append(f"[{ad}] konsol hatası: {m.text[:200]}"))
+        s.on("pageerror", lambda h: self.basarisiz.append(f"[{ad}] sayfa hatası: {h}"))
+        s.on("response", lambda r: r.status >= 500 and self.basarisiz.append(f"[{ad}] {r.status} {r.url}"))
+        s.on("requestfailed", lambda r: self._istek_hatasi(ad, r))
+        s.on("dialog", self._dialog)
+        s.goto(self.sunucu.url, wait_until="domcontentloaded", timeout=15000)
+        s.wait_for_selector("#baglanti.canli", state="attached")
+        s.wait_for_selector("#tahta .baslik, #tahta svg")
+        self.sayfalar.append(s)
+        return s
+
+    def _istek_hatasi(self, ad, r):
+        if "api/akis" in r.url or "fonts.g" in r.url or self.sunucu.p is None:
+            return
+        if r.failure and "ERR_ABORTED" in r.failure and "?indir=1" in r.url:
+            return   # indirme isteği tarayıcıda "iptal" görünür; indirme ayrıca denetlenir
+        self.basarisiz.append(f"[{ad}] istek düştü: {r.url} {r.failure}")
+
+    def _dialog(self, d):
+        self.dialoglar.append((d.type, d.message))
+        if d.type == "alert":
+            self.basarisiz.append(f"beklenmeyen alert: {d.message!r}")
+            return d.dismiss()
+        if self.yanitlar:
+            tur, deger = self.yanitlar.pop(0)
+            if deger is None:
+                return d.dismiss()
+            return d.accept(deger) if d.type == "prompt" else d.accept()
+        return d.dismiss()
+
+    def duzen(self, sayfa, nerede, beklenen_ortusme=()):
+        """Üst üste binme, kesilen içerik, taşma, küçük yazı."""
+        r = sayfa.evaluate(DUZEN_JS)
+        for o in r["ortusme"]:
+            if not any(b in o for b in beklenen_ortusme):
+                self.basarisiz.append(f"{nerede}: düğme kapanmış: {o}")
+        for k in r["kesik"]:
+            self.basarisiz.append(f"{nerede}: içerik kesiliyor, görülemiyor: {k}")
+        for k in r["tasma"]:
+            self.basarisiz.append(f"{nerede}: kart başka alana taşıyor: {k}")
+        if r["kucukYazi"]:
+            self.gozlem(f"{nerede}: yazı çok küçük ({len(r['kucukYazi'])} öğe, ör. {r['kucukYazi'][0]})")
+        if r["kucukHedef"] and sayfa.evaluate("matchMedia('(hover: none)').matches"):
+            self.gozlem(f"{nerede}: dokunma hedefi küçük ({len(r['kucukHedef'])} öğe, ör. {r['kucukHedef'][0]})")
+        if r["yatayTasma"]:
+            self.gozlem(f"{nerede}: sayfa yana taşıyor")
+        return r
+
+    def bildirim(self, sayfa, icerir, sure=4000):
+        try:
+            sayfa.wait_for_function("t => { const b = document.querySelector('#bildirim'); return b.classList.contains('goster') && b.textContent.toLowerCase().includes(t) }",
+                                    arg=icerir.lower(), timeout=sure)
+            return True
+        except Exception:
+            return False
+
+    def bekle(self, kosul, sure=4.0, aralik=0.1):
+        son = time.time() + sure
+        while time.time() < son:
+            try:
+                if kosul():
+                    return True
+            except Exception:
+                pass
+            time.sleep(aralik)
+        return False
+
+    # --- kart yardımcıları
+    def kartlar(self, tahta="gorev"):
+        return self.sunucu.durum()["tahtalar"][tahta]["kartlar"]
+
+    def kart_bul(self, metin, tahta="gorev"):
+        return next((k for k in self.kartlar(tahta) if metin in k["metin"]), None)
+
+    def sutun_kutusu(self, sayfa, i):
+        return sayfa.locator("#tahta .ust .sutun").nth(i)
+
+    def yaz(self, sayfa, sutun_no, metin):
+        self.sutun_kutusu(sayfa, sutun_no).locator(".ekle").click()
+        sayfa.keyboard.type(metin)
+        sayfa.keyboard.press("Enter")
+
+    def kutu(self, loc):
+        """bounding_box; tahta canlı yeniden çizilirken eleman bir an kopabilir, yeniden dener."""
+        for _ in range(30):
+            try:
+                b = loc.bounding_box(timeout=2000)
+                if b:
+                    return b
+            except Exception:
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"eleman bulunamadı: {loc}")
+
+    def gorunur_yap(self, loc):
+        for _ in range(20):
+            try:
+                return loc.scroll_into_view_if_needed(timeout=2000)
+            except Exception:
+                time.sleep(0.1)
+        loc.scroll_into_view_if_needed()
+
+    def surukle(self, sayfa, kaynak, hedef, adim=12, hedef_konum=None):
+        a = self.kutu(kaynak)
+        b = self.kutu(hedef)
+        sayfa.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2)
+        sayfa.mouse.down()
+        hx, hy = (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2) if not hedef_konum else (b["x"] + hedef_konum[0], b["y"] + hedef_konum[1])
+        sayfa.mouse.move(hx, hy, steps=adim)
+        sayfa.mouse.up()
+
+    # --- çalıştır
+    def calistir(self):
+        t0 = time.time()
+        try:
+            self.sunucu.baslat()
+            self.senaryo()
+        except Exception as h:
+            self.basarisiz.append(f"persona yarıda kaldı: {type(h).__name__}: {str(h).splitlines()[0][:300]}")
+            self.notlar.append("".join(traceback.format_list(
+                [c for c in traceback.extract_tb(sys.exc_info()[2]) if c.filename == __file__])).rstrip())
+            for s in self.sayfalar:
+                try:
+                    self.foto(s, "hata")
+                except Exception:
+                    pass
+        finally:
+            for b in self.sunucu.hatalar():
+                self.basarisiz.append("sunucu hatası: " + b[:200])
+            for s in self.sayfalar:
+                try:
+                    s.context.close()
+                except Exception:
+                    pass
+            self.sunucu.kapat()
+        self.sure = time.time() - t0
+
+    def senaryo(self):
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------- (a) ilk kez gelen fare kullanıcısı
+
+class IlkKez(Persona):
+    ad = "ilk-kez"
+    baslik = "İlk kez gelen, her şeye tıklayan fare kullanıcısı"
+
+    def senaryo(self):
+        s = self.sayfa()
+        self.foto(s, "01-bos")
+        self.duzen(s, "boş tahta")
+        for i, ad in enumerate(["Ortak hedefler", "Dosyalar", "Karalama", "Kim ne yapıyor"]):
+            s.locator("#sekmeler .sekme", has_text=ad).click()
+            self.kontrol(s.locator("#sekmeler .sekme.on", has_text=ad).count() == 1, f"sekme açılmadı: {ad}")
+            self.duzen(s, f"sekme {ad}")
+            self.foto(s, f"02-sekme-{i}")
+
+        # sütunun boş yerine tıkla, yaz, Enter
+        for i, m in enumerate(["Sunum taslağı", "Bütçe tablosu", "Müşteri araması", "Ofis düzeni"]):
+            self.sutun_kutusu(s, i).click(position={"x": 80, "y": 250})
+            self.kontrol(s.evaluate("() => document.activeElement.classList.contains('ekle')"), "sütunun boş yerine tıklayınca yazma kutusu açılmadı")
+            s.keyboard.type(m)
+            s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: len(self.kartlar()) == 4), "4 kart eklenemedi")
+        self.kontrol(self.bekle(lambda: s.locator("#tahta .kart").count() == 4), "kartlar ekranda yok")
+
+        # tek tık = üstünü çiz, tekrar tık = geri
+        k = s.locator("#tahta .kart", has_text="Sunum taslağı")
+        k.click()
+        self.kontrol(self.bekle(lambda: self.kart_bul("Sunum")["cizili"]), "tık üstünü çizmedi")
+        s.locator("#tahta .kart.cizili", has_text="Sunum taslağı").wait_for()
+        k.click()
+        self.kontrol(self.bekle(lambda: not self.kart_bul("Sunum")["cizili"]), "ikinci tık çizgiyi kaldırmadı")
+
+        # çift tık = düzenle
+        s.locator("#tahta .kart", has_text="Bütçe tablosu").dblclick()
+        inp = s.locator("#tahta .kart input")
+        self.kontrol(inp.count() == 1, "çift tık düzenleme açmadı")
+        inp.fill("Bütçe tablosu v2")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: self.kart_bul("Bütçe tablosu v2")), "düzenleme kaydolmadı")
+        self.kontrol(not self.kart_bul("Sunum")["cizili"], "çift tık kartı çizdi (tek tık da sayıldı)")
+
+        # sağ tık = renk
+        s.locator("#tahta .kart", has_text="Müşteri").click(button="right")
+        self.kontrol(self.bekle(lambda: self.kart_bul("Müşteri")["renk"] == "yesil"), "sağ tık rengi değiştirmedi")
+
+        # sürükle: başka sütuna, sonra Askıda / Bitti / Vazgeçtik
+        self.surukle(s, s.locator("#tahta .kart", has_text="Ofis düzeni"), self.sutun_kutusu(s, 0))
+        ali = self.sunucu.sutun_id("gorev", "Ali")
+        self.kontrol(self.bekle(lambda: self.kart_bul("Ofis")["sutun"] == ali), "kart Ali sütununa taşınmadı")
+        for bolge, metin in (("askida", "Ofis düzeni"), ("bitti", "Sunum taslağı"), ("vazgectik", "Müşteri")):
+            s.locator("#tahta .kart", has_text=metin).wait_for()
+            self.surukle(s, s.locator("#tahta .kart", has_text=metin), s.locator(f"#tahta .b-{bolge}"))
+            self.kontrol(self.bekle(lambda: self.kart_bul(metin)["sutun"] == bolge), f"kart {bolge} kutusuna gitmedi")
+        self.foto(s, "03-kartlar")
+
+        # × sil, Geri al düğmesi geri getirir ve ne geldiğini söyler
+        s.locator("#tahta .kart", has_text="Bütçe").locator(".x").click()
+        self.kontrol(self.bekle(lambda: not self.kart_bul("Bütçe")), "× kartı silmedi")
+        s.locator("#geri").click()
+        self.kontrol(self.bekle(lambda: self.kart_bul("Bütçe")), "Geri al kartı getirmedi")
+        if not self.bildirim(s, "Bütçe"):
+            self.basarisiz.append("Geri al ne geri geldiğini söylemiyor")
+
+        # yeni sütun ekle, sonra onu sil (bilinen hata: + sütun düğmesi ×'in üstündeydi)
+        self.yanitlar.append(("prompt", "Deneme"))
+        s.locator("button", has_text="+ sütun").first.click()
+        self.kontrol(self.bekle(lambda: any(x["ad"] == "Deneme" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])), "sütun eklenmedi")
+        s.locator("#tahta .baslik .ad", has_text="Deneme").wait_for()
+        self.duzen(s, "sütun eklendikten sonra")
+        bas = s.locator("#tahta .sutun", has_text="Deneme").locator(".baslik")
+        bas.hover()
+        sil = bas.locator(".sil")
+        self.kontrol(sil.count() == 1 and sil.is_visible(), "boş sütunda × görünmüyor")
+        self.yanitlar.append(("confirm", True))
+        try:
+            sil.click(timeout=2000)
+        except Exception as h:
+            self.basarisiz.append(f"yeni sütunun × düğmesine tıklanamıyor: {str(h).splitlines()[0][:120]}")
+        self.kontrol(self.bekle(lambda: not any(x["ad"] == "Deneme" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])),
+                     "eklenen sütun silinemedi (bilinen hata)")
+
+        # dolu sütunu silmeye çalış: anlaşılır mesaj
+        bas = s.locator("#tahta .sutun", has_text="Bütçe").locator(".baslik")
+        bas.hover()
+        if bas.locator(".sil").count():
+            bas.locator(".sil").click()
+            self.kontrol(self.bildirim(s, "kart") or self.bildirim(s, "taşı"), "dolu sütun silinirken anlaşılır mesaj yok")
+        else:
+            self.gozlem("dolu sütunda × hiç yok: neden silinemediği anlaşılmıyor")
+
+        # sütun adını değiştir (çift tık)
+        self.yanitlar.append(("prompt", "Ali Veli"))
+        s.locator("#tahta .baslik .ad", has_text="Ali").dblclick()
+        self.kontrol(self.bekle(lambda: any(x["ad"] == "Ali Veli" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])), "sütun adı değişmedi")
+
+        # karalama: kalem, ok, yazı (yalnız hata var mı diye)
+        s.keyboard.press("Escape")   # başlığa tıklamak yazma kutusunu açar; önce çık
+        s.keyboard.press("4")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 1, "Esc + 4 Karalama'yı açmadı")
+        tb = s.locator("#tahta").bounding_box()
+        for arac in ("Kalem", "Ok"):
+            s.locator("#araclar .arac", has_text=arac).click()
+            s.mouse.move(tb["x"] + 200, tb["y"] + 200)
+            s.mouse.down()
+            s.mouse.move(tb["x"] + 400, tb["y"] + 260, steps=8)
+            s.mouse.up()
+        s.locator("#araclar .arac", has_text="Yazı").click()
+        s.mouse.click(tb["x"] + 300, tb["y"] + 400)
+        s.keyboard.type("not")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: len(self.sunucu.durum()["tahtalar"]["karalama"]["cizimler"]) == 3), "karalama çizimleri kaydolmadı")
+        self.foto(s, "04-karalama")
+        s.keyboard.press("1")
+        self.duzen(s, "son hal")
+        self.foto(s, "05-son")
+
+
+# ---------------------------------------------------------------- (b) yalnız klavye
+
+class Klavye(Persona):
+    ad = "klavye"
+    baslik = "Yalnız klavye kullanan"
+
+    def odakta(self, s):
+        return s.evaluate("() => { const e = document.activeElement; return e ? (e.className || e.tagName) + '|' + (e.dataset.id || e.dataset.sutun || '') : '' }")
+
+    def senaryo(self):
+        s = self.sayfa()
+        s.locator("body").click(position={"x": 5, "y": 300})   # sayfaya odak; sonrası yalnız klavye
+        for tus, tahta in (("2", "Ortak hedefler"), ("3", "Dosyalar"), ("4", "Karalama"), ("1", "Kim ne yapıyor")):
+            s.keyboard.press(tus)
+            self.kontrol(s.locator("#sekmeler .sekme.on", has_text=tahta).count() == 1, f"{tus} tuşu {tahta} sekmesini açmadı")
+
+        s.keyboard.press("n")
+        self.kontrol("ekle" in self.odakta(s), "N yeni not kutusuna götürmedi")
+        s.keyboard.type("Klavye notu bir")
+        s.keyboard.press("Enter")
+        s.keyboard.type("Klavye notu iki")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: len(self.kartlar()) == 2), "Enter ile kart eklenmedi")
+        s.keyboard.press("Tab")
+        s.keyboard.type("Klavye notu üç")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: len(self.kartlar()) == 3), "Tab ile sonraki sütuna geçip yazılamadı")
+
+        s.keyboard.press("Escape")
+        self.kontrol("ekle" not in self.odakta(s), "Esc yazma kutusundan çıkarmadı")
+        s.keyboard.press("2")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Ortak hedefler").count() == 1, "Esc sonrası kısayol çalışmıyor")
+        s.keyboard.press("1")
+
+        # Tab ile karta ulaş
+        bulundu = False
+        for _ in range(40):
+            s.keyboard.press("Tab")
+            if self.odakta(s).startswith("kart"):
+                bulundu = True
+                break
+        if not self.kontrol(bulundu, "Tab ile karta ulaşılamıyor (kart klavyeyle seçilemiyor)"):
+            return
+        stil = s.evaluate("() => { const c = getComputedStyle(document.activeElement); return c.outlineStyle + ' ' + c.outlineWidth }")
+        self.kontrol(not stil.startswith("none"), f"odaktaki kart görünmüyor (outline {stil})")
+        kid = self.odakta(s).split("|")[1]
+        k = lambda: next((x for x in self.kartlar() if x["id"] == kid), None)
+
+        s.keyboard.press("Space")
+        self.kontrol(self.bekle(lambda: k()["cizili"]), "Boşluk kartın üstünü çizmedi")
+        self.kontrol(self.bekle(lambda: self.odakta(s).endswith(kid)), "işlemden sonra odak karttan düştü")
+        s.keyboard.press("Space")
+        self.bekle(lambda: not k()["cizili"])
+
+        s.keyboard.press("Enter")
+        self.kontrol(s.locator("#tahta .kart input").count() == 1, "Enter düzenleme açmadı")
+        s.keyboard.press("Control+a")
+        s.keyboard.type("Klavyeyle düzenlendi")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: k()["metin"] == "Klavyeyle düzenlendi"), "klavyeyle düzenleme kaydolmadı")
+        self.kontrol(self.bekle(lambda: self.odakta(s).endswith(kid)), "düzenlemeden sonra odak karta dönmedi")
+
+        once = k()["sutun"]
+        s.keyboard.press("ArrowRight")
+        self.kontrol(self.bekle(lambda: k()["sutun"] != once), "→ kartı yan sütuna taşımadı")
+        s.keyboard.press("ArrowLeft")
+        self.kontrol(self.bekle(lambda: k()["sutun"] == once), "← kartı geri taşımadı")
+
+        s.keyboard.press("r")
+        self.kontrol(self.bekle(lambda: k()["renk"] != "sari"), "R rengi değiştirmedi")
+
+        s.keyboard.press("Delete")
+        self.kontrol(self.bekle(lambda: k() is None), "Delete kartı silmedi")
+        s.keyboard.press("Control+z")
+        self.kontrol(self.bekle(lambda: k() is not None), "Ctrl+Z kartı geri getirmedi")
+
+        # karalama araç kısayolları
+        s.keyboard.press("4")
+        for tus, arac in (("l", "Kalem"), ("o", "Ok"), ("y", "Yazı"), ("s", "Silgi")):
+            s.keyboard.press(tus)
+            self.kontrol(s.locator("#araclar .arac.on", has_text=arac).count() == 1, f"{tus.upper()} {arac} aracını seçmedi")
+        s.keyboard.press("1")
+        s.keyboard.press("k")
+        # dosyalar: Tab ile açıklamaya ulaşılıp Enter ile düzenlenebiliyor mu
+        self.sunucu.api("api/dosya?ad=not.txt&kim=Ali", ham=b"merhaba", basliklar={"Content-Type": "application/octet-stream"})
+        s.keyboard.press("3")
+        s.locator("#tahta .dosya").wait_for()
+        ok = False
+        for _ in range(30):
+            s.keyboard.press("Tab")
+            if self.odakta(s).startswith("dosya") or "acik" in self.odakta(s):
+                ok = True
+                break
+        if self.kontrol(ok, "Tab ile dosyaya ulaşılamıyor"):
+            s.keyboard.press("Enter")
+            if self.kontrol(s.locator("#tahta .acik-gir").count() == 1, "Enter dosya açıklamasını açmadı"):
+                s.keyboard.type("Klavye açıklaması")
+                s.keyboard.press("Enter")
+                self.kontrol(self.bekle(lambda: self.sunucu.durum()["tahtalar"]["dosya"]["dosyalar"][0]["aciklama"] == "Klavye açıklaması"),
+                             "açıklama kaydolmadı")
+        self.foto(s, "son")
+
+
+# ---------------------------------------------------------------- (c) telefon
+
+class Telefon(Persona):
+    ad = "telefon"
+    baslik = "390px telefon, dokunmatik"
+
+    def dokun(self, s, loc):
+        """Parmakla dokunma; sürüklemelerle aynı CDP oturumundan (Playwright tap'i ile karışmasın)."""
+        if not hasattr(self, "_cdp"):
+            self._cdp = s.context.new_cdp_session(s)
+        self.gorunur_yap(loc)
+        time.sleep(0.4)   # kaydırma bitmeden dokunmak tarayıcıda "kaydırmayı durdur" sayılır, tıklama olmaz
+        k = self.kutu(loc)
+        x, y = k["x"] + k["width"] / 2, k["y"] + k["height"] / 2
+        self._cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        self._cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    def dokun_surukle(self, s, a, b, bekle=0.0, yalniz_bitir=False):
+        """Parmakla sürükleme (CDP dokunma olayları). bekle>0: parmak hedefte durur, bırakmaz."""
+        if not hasattr(self, "_cdp"):
+            self._cdp = s.context.new_cdp_session(s)
+        cdp = self._cdp
+        ax, ay = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+        bx, by = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+        if not yalniz_bitir:
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": ax, "y": ay}]})
+        for i in range(1, 13):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": ax + (bx - ax) * i / 12, "y": ay + (by - ay) * i / 12}]})
+            time.sleep(0.02)
+        if bekle:   # parmak kenarda bekler: küçük kıpırdamalar
+            son = time.time() + bekle
+            while time.time() < son:
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": bx + (time.time() * 10 % 2), "y": by}]})
+                time.sleep(0.03)
+            return
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    def senaryo(self):
+        for i, m in enumerate(["Rapor yaz", "Toplantı notları", "Sunucu bakımı"]):
+            self.sunucu.islem(tip="kart_ekle", tahta="gorev", sutun=self.sunucu.sutun_id("gorev", ["Ali", "Ayşe", "Can"][i]), metin=m)
+        s = self.sayfa(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)
+        self.foto(s, "01-acilis")
+        r = self.duzen(s, "telefon")
+        self.kontrol(not r["kucukYazi"], f"telefonda kart yazısı okunmuyor: {r['kucukYazi'][:1]}")
+        self.kontrol(not r["yatayTasma"], "telefonda sayfa yana taşıyor")
+        s.locator("#sekmeler .sekme", has_text="Dosyalar").tap()
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Dosyalar").count() == 1, "dokunarak sekme değişmedi")
+        self.foto(s, "02-dosyalar")
+        s.locator("#sekmeler .sekme", has_text="Kim ne").tap()
+
+        # yaz: sütunun boş yerine dokun
+        sut = s.locator("#tahta .ust .sutun").nth(3)
+        self.gorunur_yap(sut)
+        sut.locator(".ekle").tap()
+        s.keyboard.type("Telefondan not")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: self.kart_bul("Telefondan")), "telefondan kart eklenemedi")
+
+        # dokun = çiz
+        k = s.locator("#tahta .kart", has_text="Rapor yaz")
+        self.gorunur_yap(k)
+        k.tap()
+        self.kontrol(self.bekle(lambda: self.kart_bul("Rapor")["cizili"]), "dokunma kartı çizmedi")
+
+        # parmakla sürükle: Ali -> Askıda
+        s.evaluate("document.querySelector('#sahne').scrollLeft = 0")
+        k = s.locator("#tahta .kart", has_text="Toplantı")
+        self.dokun_surukle(s, self.kutu(k), self.kutu(s.locator("#tahta .b-askida")))
+        self.kontrol(self.bekle(lambda: self.kart_bul("Toplantı")["sutun"] == "askida"), "parmakla sürükleme çalışmadı")
+        # ekranın dışındaki sütuna sürükle: kenara gelince tahta kendiliğinden kaymalı
+        k = s.locator("#tahta .kart", has_text="Telefondan")
+        self.gorunur_yap(k)
+        a = self.kutu(k)
+        self.dokun_surukle(s, a, {"x": 2, "y": a["y"], "width": 4, "height": a["height"]}, bekle=1.2)
+        sol = self.kutu(self.sutun_kutusu(s, 0))
+        self.dokun_surukle(s, {"x": 2, "y": a["y"], "width": 4, "height": a["height"]}, sol, yalniz_bitir=True)
+        self.kontrol(self.bekle(lambda: self.kart_bul("Telefondan")["sutun"] == self.sunucu.sutun_id("gorev", "Ali")),
+                     "telefonda ekran dışındaki sütuna sürüklenemiyor (kenarda kendiliğinden kaymıyor)")
+
+        # sütun ekle/sil telefonda da bulunabilmeli
+        btn = s.locator("button", has_text="+ sütun").first
+        self.kontrol(btn.count() and btn.is_visible(), "telefonda + sütun görünmüyor")
+        self.yanitlar.append(("prompt", "Yedek"))
+        self.dokun(s, btn)
+        self.kontrol(self.bekle(lambda: any(x["ad"] == "Yedek" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])),
+                     f"telefonda + sütun ile sütun eklenemedi ({self.dialoglar[-1:]})")
+        s.locator("#tahta .baslik .ad", has_text="Yedek").wait_for(timeout=3000)
+        sil = s.locator("#tahta .sutun", has_text="Yedek").locator(".baslik .sil")
+        self.kontrol(sil.count() and sil.is_visible(), "telefonda boş sütunun × düğmesi görünmüyor (hover yok)")
+        if sil.count():
+            self.yanitlar.append(("confirm", True))
+            self.dokun(s, sil)
+            self.kontrol(self.bekle(lambda: not any(x["ad"] == "Yedek" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])),
+                         "telefonda sütun silinemedi")
+
+        # yatay kaydırma: tahtanın sağı (son sütun) görülebiliyor mu
+        son = s.locator("#tahta .ust .sutun").last
+        self.gorunur_yap(son)
+        g = son.bounding_box()
+        self.kontrol(g and g["x"] + g["width"] <= 391, "son sütuna kaydırılarak ulaşılamıyor")
+        s.locator("aside").scroll_into_view_if_needed()
+        self.foto(s, "03-serit")
+        self.duzen(s, "telefon son")
+
+
+# ---------------------------------------------------------------- (d) iki kişi aynı anda
+
+class IkiKisi(Persona):
+    ad = "iki-kisi"
+    baslik = "İki kişi aynı anda (iki tarayıcı)"
+
+    def senaryo(self):
+        a, b = self.sayfa(), self.sayfa()
+        self.yaz(a, 0, "Ali'nin işi")
+        self.kontrol(self._gorur(b, "Ali'nin işi"), "B, A'nın kartını 2 sn içinde görmedi")
+        self.yaz(b, 1, "Ayşe'nin işi")
+        self.kontrol(self._gorur(a, "Ayşe'nin işi"), "A, B'nin kartını görmedi")
+
+        # A yazarken B kart ekler: A'nın yarım yazısı kaybolmamalı
+        self.sutun_kutusu(a, 2).locator(".ekle").click()
+        a.keyboard.type("yarım kalan")
+        self.yaz(b, 3, "B'den araya giren")
+        self._gorur(a, "B'den araya giren")
+        self.kontrol(self.sutun_kutusu(a, 2).locator(".ekle").input_value() == "yarım kalan", "başkası kart eklerken yazdığım silindi")
+        self.kontrol(a.evaluate("() => document.activeElement.classList.contains('ekle')"), "başkası kart eklerken odağım kaçtı")
+        a.keyboard.press("Enter")
+
+        # aynı anda sürükleme (iç içe)
+        ka, kb = a.locator("#tahta .kart", has_text="Ali'nin"), b.locator("#tahta .kart", has_text="Ayşe'nin")
+        time.sleep(0.5)
+        aa, bb = self.kutu(ka), self.kutu(kb)
+        a.mouse.move(aa["x"] + 20, aa["y"] + 10); a.mouse.down()
+        b.mouse.move(bb["x"] + 20, bb["y"] + 10); b.mouse.down()
+        hedef_a = self.kutu(a.locator("#tahta .b-bitti"))
+        hedef_b = self.kutu(b.locator("#tahta .b-askida"))
+        a.mouse.move(hedef_a["x"] + 50, hedef_a["y"] + 60, steps=8)
+        b.mouse.move(hedef_b["x"] + 50, hedef_b["y"] + 60, steps=8)
+        a.mouse.up(); b.mouse.up()
+        self.kontrol(self.bekle(lambda: self.kart_bul("Ali'nin")["sutun"] == "bitti" and self.kart_bul("Ayşe'nin")["sutun"] == "askida"),
+                     "eşzamanlı sürüklemelerden biri kayboldu")
+
+        # ikisi de aynı kartı düzenlerken: A düzenliyor, B siliyor
+        self.yaz(a, 0, "Tartışmalı kart")
+        self._gorur(b, "Tartışmalı kart")
+        a.locator("#tahta .kart", has_text="Tartışmalı").dblclick()
+        a.locator("#tahta .kart input").fill("A'nın düzeltmesi")
+        b.locator("#tahta .kart", has_text="Tartışmalı").locator(".x").click()
+        self.bekle(lambda: not self.kart_bul("Tartışmalı"))
+        a.keyboard.press("Enter")
+        self.kontrol(self.bildirim(a, "bulunamadı") or self.bildirim(a, "silmiş"), "silinmiş kartı düzenleyene anlaşılır mesaj yok")
+        if self.kart_bul("A'nın düzeltmesi") is None:
+            self.gozlem("A'nın yazdığı düzeltme kayboldu (kart B tarafından silinmişti); geri almak için Geri al gerekir")
+
+        # ikisi aynı kartı farklı düzenliyor: son yazan kazanır, iki ekran aynı
+        self.yaz(a, 1, "Ortak metin")
+        self._gorur(b, "Ortak metin")
+        a.locator("#tahta .kart", has_text="Ortak metin").dblclick()
+        b.locator("#tahta .kart", has_text="Ortak metin").dblclick()
+        a.locator("#tahta .kart input").fill("A yazdı")
+        b.locator("#tahta .kart input").fill("B yazdı")
+        a.keyboard.press("Enter")
+        time.sleep(0.3)
+        b.keyboard.press("Enter")
+        time.sleep(1)
+        ma = sorted(a.locator("#tahta .kart .m").all_inner_texts())
+        mb = sorted(b.locator("#tahta .kart .m").all_inner_texts())
+        self.kontrol(ma == mb, f"iki ekran farklı gösteriyor: {ma} / {mb}")
+
+        # B sütun ekler, A anında görür ve silebilir
+        self.yanitlar.append(("prompt", "Yeni ekip"))
+        b.locator("button", has_text="+ sütun").first.click()
+        a.locator("#tahta .baslik .ad", has_text="Yeni ekip").wait_for(timeout=3000)
+        self.yanitlar.append(("confirm", True))
+        bas = a.locator("#tahta .sutun", has_text="Yeni ekip").locator(".baslik")
+        bas.hover()
+        try:
+            bas.locator(".sil").click(timeout=2000)
+        except Exception:
+            pass
+        self.kontrol(self.bekle(lambda: not any(x["ad"] == "Yeni ekip" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])),
+                     "başkasının eklediği sütun silinemedi")
+        self.foto(a, "a")
+        self.foto(b, "b")
+
+    def _gorur(self, s, metin):
+        try:
+            s.locator("#tahta .kart", has_text=metin).first.wait_for(timeout=2000)
+            return True
+        except Exception:
+            return False
+
+
+# ---------------------------------------------------------------- (e) dosyacı
+
+class Dosyaci(Persona):
+    ad = "dosyaci"
+    baslik = "Dosya yükleyen, düzenleyen, taşıyan"
+
+    def dosyalar(self):
+        return self.sunucu.durum()["tahtalar"]["dosya"]["dosyalar"]
+
+    def dosya(self, ad):
+        return next((d for d in self.dosyalar() if d["ad"] == ad), None)
+
+    def senaryo(self):
+        s = self.sayfa()
+        s.keyboard.press("3")
+        s.locator("#tahta .dsutun").first.wait_for()
+        self.duzen(s, "boş dosyalar")
+
+        # + yükle ile tek dosya: açıklama kutusu kendiliğinden açılır
+        ad1 = "Çalışma planı ğüşiöç İĞÜŞÖÇ.txt"
+        with s.expect_file_chooser() as fc:
+            s.locator("#tahta .dsutun").nth(0).locator(".yukle").click()
+        fc.value.set_files([{"name": ad1, "mimeType": "text/plain", "buffer": "merhaba dünya\n".encode()}])
+        self.kontrol(self.bekle(lambda: self.dosya(ad1)), "Türkçe adlı dosya yüklenmedi")
+        try:
+            s.locator("#tahta .acik-gir").wait_for(timeout=3000)
+            s.keyboard.type("Haftalık plan")
+            s.keyboard.press("Enter")
+            self.kontrol(self.bekle(lambda: self.dosya(ad1)["aciklama"] == "Haftalık plan"), "açıklama kaydolmadı")
+        except Exception:
+            self.basarisiz.append("tek dosya yüklenince açıklama kutusu açılmadı")
+        ali = self.sunucu.sutun_id("dosya", "Ali")
+        self.kontrol(self.dosya(ad1)["sutun"] == ali, "dosya tıklanan sütuna gitmedi")
+
+        # çoklu yükleme + boş dosya
+        with s.expect_file_chooser() as fc:
+            s.locator("#tahta .dsutun").nth(1).locator(".yukle").click()
+        fc.value.set_files([{"name": "rapor özeti.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4\n%deneme\n"},
+                            {"name": "görsel.png", "mimeType": "image/png", "buffer": b"\x89PNG\r\n\x1a\n" + b"0" * 100}])
+        self.kontrol(self.bekle(lambda: self.dosya("rapor özeti.pdf") and self.dosya("görsel.png")), "çoklu yükleme olmadı")
+        with s.expect_file_chooser() as fc:
+            s.locator("#tahta .dsutun").nth(1).locator(".yukle").click()
+        fc.value.set_files([{"name": "bos.txt", "mimeType": "text/plain", "buffer": b""}])
+        self.kontrol(self.bildirim(s, "boş"), "boş dosya için mesaj yok")
+
+        # işletim sisteminden sürükle-bırak (DataTransfer)
+        s.evaluate("""() => {
+          const dt = new DataTransfer(); dt.items.add(new File(["a,b\\n1,2\\n"], "tablo şğ.csv", {type: "text/csv"}));
+          const hedef = document.querySelectorAll('#tahta .dsutun')[2];
+          hedef.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true}));
+          hedef.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        }""")
+        self.kontrol(self.bekle(lambda: self.dosya("tablo şğ.csv")), "sürükle-bırak yükleme olmadı")
+        s.keyboard.press("Escape")
+        s.locator("body").click(position={"x": 5, "y": 880})
+
+        # açıklamaya çift tık
+        s.locator("#tahta .dosya", has_text="rapor özeti.pdf").locator(".acik").dblclick()
+        s.locator("#tahta .acik-gir").fill("Çeyrek raporu <b>taslak</b>")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: self.dosya("rapor özeti.pdf")["aciklama"] == "Çeyrek raporu <b>taslak</b>"), "açıklama düzenlenmedi")
+        self.kontrol(s.locator("#tahta b", has_text="taslak").count() == 0, "açıklama HTML olarak yorumlandı")
+
+        # sütunlar arası sürükle
+        s.locator("#tahta .dosya", has_text="görsel.png").wait_for()
+        self.surukle(s, s.locator("#tahta .dosya", has_text="görsel.png"), s.locator("#tahta .dsutun").nth(3))
+        ortak = self.sunucu.sutun_id("dosya", "Ortak")
+        self.kontrol(self.bekle(lambda: self.dosya("görsel.png")["sutun"] == ortak), "dosya sütunlar arası taşınmadı")
+
+        # Arşiv'e sürükle, ↩ ile geri
+        self.surukle(s, s.locator("#tahta .dosya", has_text="rapor özeti.pdf"), s.locator("#tahta .k-arsiv"))
+        self.kontrol(self.bekle(lambda: self.dosya("rapor özeti.pdf")["sutun"] == "arsiv"), "Arşiv'e taşınmadı")
+        s.locator("#tahta .k-arsiv .dcip").first.wait_for()
+        s.locator("#tahta .k-arsiv .dcip .geri").first.click()
+        ayse = self.sunucu.sutun_id("dosya", "Ayşe")
+        self.kontrol(self.bekle(lambda: self.dosya("rapor özeti.pdf")["sutun"] == ayse), "↩ eski yerine koymadı")
+
+        # × ile Çöp'e; Ctrl+Z geri getirmeli
+        s.locator("#tahta .dosya", has_text="tablo şğ.csv").locator(".x").click()
+        self.kontrol(self.bekle(lambda: self.dosya("tablo şğ.csv")["sutun"] == "cop"), "× Çöp'e atmadı")
+        s.keyboard.press("Control+z")
+        self.kontrol(self.bekle(lambda: self.dosya("tablo şğ.csv")["sutun"] != "cop"), "Ctrl+Z çöpe atılan dosyayı geri getirmedi")
+
+        # ↓ indir: Türkçe ad ve içerik korunur
+        with s.expect_download() as dl:
+            s.locator("#tahta .dosya", has_text=ad1).locator(".indir").click()
+        self.kontrol(dl.value.suggested_filename == ad1, f"indirilen dosyanın adı bozuk: {dl.value.suggested_filename}")
+        yol = os.path.join(self.cikti, "indirilen.txt")
+        dl.value.save_as(yol)
+        with open(yol, "rb") as f:
+            self.kontrol(f.read() == "merhaba dünya\n".encode(), "indirilen içerik farklı")
+        kod, _, hdr = self.sunucu.api(f"api/dosya/{self.dosya(ad1)['id']}")
+        self.kontrol(kod == 200 and "sandbox" in hdr.get("Content-Security-Policy", ""), "dosya korumasız sunuluyor")
+
+        # Çöp'ten kalıcı sil + geri al
+        s.locator("#tahta .dosya", has_text="görsel.png").locator(".x").click()
+        s.locator("#tahta .k-cop .dcip").first.wait_for()
+        self.yanitlar.append(("confirm", True))
+        s.locator("#tahta .k-cop .dcip", has_text="görsel").locator(".x").click()
+        self.kontrol(self.bekle(lambda: self.dosya("görsel.png") is None), "kalıcı silme olmadı")
+        s.locator("#geri").click()
+        self.kontrol(self.bekle(lambda: self.dosya("görsel.png") is not None), "kalıcı silme geri alınamadı")
+
+        # Dosyalar sekmesinde sütun ekle / sil
+        self.yanitlar.append(("prompt", "Müşteri"))
+        btn = s.locator("button", has_text="+ sütun").first
+        if self.kontrol(btn.count() and btn.is_visible(), "Dosyalar sekmesinde sütun ekleme yolu yok"):
+            btn.click()
+            self.kontrol(self.bekle(lambda: any(x["ad"] == "Müşteri" for x in self.sunucu.durum()["tahtalar"]["dosya"]["sutunlar"])), "dosya sütunu eklenmedi")
+            s.locator("#tahta .dsutun", has_text="Müşteri").wait_for()
+            self.duzen(s, "dosya sütunu eklenince")
+            bas = s.locator("#tahta .dsutun", has_text="Müşteri").locator(".baslik")
+            bas.hover()
+            self.yanitlar.append(("confirm", True))
+            if self.kontrol(bas.locator(".sil").count(), "dosya sütununda × yok"):
+                bas.locator(".sil").click()
+                self.kontrol(self.bekle(lambda: not any(x["ad"] == "Müşteri" for x in self.sunucu.durum()["tahtalar"]["dosya"]["sutunlar"])),
+                             "dosya sütunu silinmedi")
+            bas = s.locator("#tahta .dsutun").nth(0).locator(".baslik")
+            bas.hover()
+            if bas.locator(".sil").count():
+                bas.locator(".sil").click()
+                self.kontrol(self.bildirim(s, "dosya"), "dolu dosya sütunu silinirken anlaşılır mesaj yok")
+        self.duzen(s, "dosyalar son")
+        self.foto(s, "son")
+
+
+# ---------------------------------------------------------------- (f) hedef planlayıcı
+
+class Planlayici(Persona):
+    ad = "planlayici"
+    baslik = "Tarihli hedefler yazan"
+
+    def senaryo(self):
+        bugun = datetime.date.today()
+        yarin = bugun + datetime.timedelta(days=1)
+        ay = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+        gecen_ay = ay[(bugun.month - 2) % 12]
+        ornekler = [  # (yazılan, kartta kalan yazı, beklenen tarih çipi | None)
+            ("Rapor teslimi 19 ocak", "Rapor teslimi", "19 Ocak"),
+            ("Eğitim 12-17 aralık", "Eğitim", "12–17 Aralık"),
+            ("Bütçe ocak sonu", "Bütçe", "Ocak sonu"),
+            ("Konferans Mart'ta", "Konferans", "Mart"),
+            ("Sözleşme @18.12", "Sözleşme", "18.12"),
+            ("Bitir 19 Ocak'a kadar", "Bitir", "19 Ocak"),
+            (f"Toplantı {yarin.day}.{yarin.month:02d}", "Toplantı", f"{yarin.day:02d}.{yarin.month:02d}"),
+            ("Bütçe 1.5 milyon", "Bütçe 1.5 milyon", None),
+        ]
+        hed = self.sunucu.sutun_id("hedef", "Hedefler")
+        akl = self.sunucu.sutun_id("hedef", "Aklımızda")
+        s = self.sayfa()
+        s.keyboard.press("2")
+        for i, (yazi, kalan, cip) in enumerate(ornekler):
+            sut = 0 if i < 6 else 1
+            self.yaz(s, sut, yazi)
+            k = None
+            self.bekle(lambda: any(x["metin"] == kalan for x in self.kartlar("hedef")))
+            k = next((x for x in self.kartlar("hedef") if x["metin"] == kalan), None)
+            if not self.kontrol(k, f"'{yazi}' kartı eklenmedi"):
+                continue
+            self.kontrol(k.get("tarih") == cip, f"'{yazi}': tarih '{k.get('tarih')}' okundu, beklenen '{cip}'")
+        time.sleep(0.5)
+        # ekrandaki çipler
+        cipler = s.locator("#tahta .kart .tarih").all_inner_texts()
+        self.kontrol(len(cipler) == sum(1 for o in ornekler if o[2]), f"ekranda {len(cipler)} tarih çipi var")
+        yakin = s.locator("#tahta .kart", has_text="Toplantı").locator(".tarih.yakin")
+        self.kontrol(yakin.count() == 1, "yarınki tarih 'yaklaşıyor' rengiyle gösterilmiyor")
+
+        # API ile daha çok söyleyiş: tarih_bul doğrudan sunucudan
+        dogrudan = [("Tatil 28 aralık - 3 ocak", "28 Aralık–3 Ocak"), ("Plan 15.12–10.01", "15.12–10.01"),
+                    ("Sunum ocak başında", "Ocak başı"), ("Gözden geçir Aralık ortası", "Aralık ortası"),
+                    ("Fatura Şubat'a kadar", "Şubat'a kadar"), ("Lansman 15 Mart 2027", "15 Mart 2027"),
+                    ("Teslim 3 mar", "3 Mart"), ("İLK TESLİM 5 NİSAN", "5 Nisan"), ("Saat 14.30 toplantı", None),
+                    ("Sürüm v2.10", None), ("Teslim 31 şubat", None), ("Kasım ile görüş", None), ("Rapor yarın", "yarın"),
+                    (f"Tatil {gecen_ay.lower()}da", gecen_ay)]
+        for yazi, cip in dogrudan:
+            kod, j, _ = self.sunucu.islem(tip="kart_ekle", tahta="hedef", sutun=akl, metin=yazi)
+            if kod != 200:
+                self.basarisiz.append(f"'{yazi}' eklenemedi: {j}")
+                continue
+            k = self.kartlar("hedef")[-1]
+            gercek = k.get("tarih")
+            if cip == "yarın":
+                self.kontrol(k.get("tson") == yarin.isoformat(), f"'{yazi}': 'yarın' anlaşılmadı ({gercek})")
+            elif cip == gecen_ay:
+                self.kontrol(k.get("tson", "") > bugun.isoformat(), f"'{yazi}': geçmiş ay bu yıl sayıldı, gecikmiş görünüyor ({k.get('tson')})")
+            else:
+                self.kontrol(gercek == cip, f"'{yazi}': tarih '{gercek}' okundu, beklenen '{cip}' (kalan yazı '{k['metin']}')")
+            self.sunucu.islem(tip="kart_sil", tahta="hedef", id=k["id"])
+        # rozet: geçmiş tarih
+        self.sunucu.islem(tip="kart_ekle", tahta="hedef", sutun=akl, metin="Gecikmiş iş", tarih=(bugun - datetime.timedelta(days=3)).strftime("%d.%m"))
+        s.locator("#sekmeler .sekme .rozet.kritik").wait_for(timeout=3000)
+
+        # kapasite: Hedefler 8 ile dolar, kutu kapanır
+        while sum(1 for k in self.kartlar("hedef") if k["sutun"] == hed) < 8:
+            self.sunucu.islem(tip="kart_ekle", tahta="hedef", sutun=hed, metin="Dolgu")
+        time.sleep(0.5)
+        inp = self.sutun_kutusu(s, 0).locator(".ekle")
+        self.kontrol(inp.is_disabled() and "Dolu" in (inp.get_attribute("placeholder") or ""), "dolu sütunda yazma kutusu açık")
+        # düzenleyerek tarihi değiştir
+        s.locator("#tahta .kart", has_text="Rapor teslimi").dblclick()
+        s.locator("#tahta .kart input").fill("Rapor teslimi 2 şubat")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: next(x for x in self.kartlar("hedef") if x["metin"] == "Rapor teslimi").get("tarih") == "2 Şubat"),
+                     "düzenlemede tarih değişmedi")
+        self.duzen(s, "hedefler dolu")
+        self.foto(s, "hedefler")
+        kod, metin, _ = self.sunucu.api("api/metin")
+        self.kontrol("tarih: 2 Şubat =" in metin, "/api/metin tarihi ISO biçiminde vermiyor")
+
+
+# ---------------------------------------------------------------- (g) ajan (yalnız API)
+
+class Ajan(Persona):
+    ad = "ajan"
+    baslik = "API ile çalışan ajan"
+
+    def senaryo(self):
+        sv = self.sunucu
+        for i in range(32):
+            sv.api("api/serit", {"kim": "Döngü", "metin": f"not {i}"})
+        self.kontrol(len(sv.durum()["serit"]) == 30, "şerit 30 notla sınırlı değil")
+        kod, j, _ = sv.api("api/serit", {"kim": "Gece işi", "metin": "Yedek tamam, 2,1 GB.", "seviye": "bilgi"})
+        self.kontrol(kod == 201 and j.get("ok"), f"şerit notu eklenmedi: {kod} {j}")
+        kod, j, _ = sv.api("api/serit", {"kim": "Denetçi", "metin": "Disk %90 dolu", "seviye": "uyari"})
+        self.kontrol(kod == 201, "uyarı notu eklenmedi")
+        for govde, beklenen in (({"metin": "kimsiz"}, "Ajan adı"), ({"kim": "x", "metin": ""}, "boş"),
+                                ({"kim": "x", "metin": "a" * 201}, "200"), ({"kim": "x" * 31, "metin": "a"}, "30")):
+            kod, j, _ = sv.api("api/serit", govde)
+            self.kontrol(kod == 400 and beklenen in j.get("hata", ""), f"kötü şerit isteği yanlış yanıt: {govde} -> {kod} {j}")
+        kod, j, _ = sv.api("api/serit", ham=b"{bozuk", basliklar={"Content-Type": "application/json"})
+        self.kontrol(kod == 400 and "JSON" in j.get("hata", ""), f"bozuk JSON: {kod} {j}")
+        kod, j, _ = sv.api("api/serit", ham=b"[1,2]", basliklar={"Content-Type": "application/json"})
+        self.kontrol(kod == 400, f"dizi gövde kabul edildi: {kod}")
+        kod, j, _ = sv.api("api/islem", {"tip": "uydurma"})
+        self.kontrol(kod == 400 and "Bilinmeyen" in j.get("hata", ""), "bilinmeyen işlem yanıtı yanlış")
+        kod, j, _ = sv.api("api/islem", {"tip": "kart_ekle", "tahta": ["x"], "sutun": 1, "metin": "a"})
+        self.kontrol(kod == 400, f"bozuk tip kabul edildi: {kod}")
+        # eksi Content-Length sunucuyu kilitlememeli
+        t0 = time.time()
+        try:
+            with socket.create_connection(("127.0.0.1", sv.port), timeout=3) as c:
+                c.sendall(b"POST /api/serit HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: -5\r\n\r\n")
+                yanit = c.recv(200)
+            self.kontrol(b" 400 " in yanit[:20], f"eksi Content-Length: {yanit[:40]!r}")
+        except socket.timeout:
+            self.basarisiz.append("eksi Content-Length isteği sunucuyu bekletiyor (yanıt yok)")
+        self.kontrol(time.time() - t0 < 3.5, "eksi Content-Length yavaş")
+
+        # dosya gönder
+        kod, j, _ = sv.api("api/dosya?ad=" + urllib.request.quote("haftalık özet ğş.md") + "&kim=Ajan&aciklama=" + urllib.request.quote("Haftalık özet"),
+                           ham="# özet\n".encode(), basliklar={"Content-Type": "application/octet-stream"})
+        self.kontrol(kod == 201, f"ajan dosyası yüklenmedi: {kod} {j}")
+        t = sv.durum()["tahtalar"]["dosya"]
+        d = next((x for x in t["dosyalar"] if x["ad"] == "haftalık özet ğş.md"), None)
+        if self.kontrol(d, "yüklenen dosya durumda yok"):
+            ajanlar = next(x["id"] for x in t["sutunlar"] if x["ad"] == "Ajanlar")
+            self.kontrol(d["sutun"] == ajanlar, "ajan dosyası Ajanlar sütununa gitmedi")
+            kod, govde, hdr = sv.api(f"api/dosya/{d['id']}")
+            self.kontrol(govde == "# özet\n", "dosya içeriği farklı döndü")
+            self.kontrol("UTF-8''" in hdr.get("Content-Disposition", ""), "dosya adı başlığı UTF-8 değil")
+        kod, j, _ = sv.api("api/dosya?ad=x.txt&kim=Ajan&aciklama=" + "a" * 71, ham=b"x", basliklar={"Content-Type": "application/octet-stream"})
+        self.kontrol(kod == 400 and "70" in j.get("hata", ""), f"uzun açıklama: {kod} {j}")
+        kod, j, _ = sv.api("api/dosya?ad=x.txt&kim=Ajan", ham=b"", basliklar={"Content-Type": "application/octet-stream"})
+        self.kontrol(kod == 400 and "boş" in j.get("hata", ""), f"boş dosya: {kod} {j}")
+        kod, j, _ = sv.api("api/dosya?ad=../../gizli.txt&kim=Ajan", ham=b"x", basliklar={"Content-Type": "application/octet-stream"})
+        self.kontrol(kod == 201 and any(x["ad"] == "gizli.txt" for x in sv.durum()["tahtalar"]["dosya"]["dosyalar"]), "dosya adındaki yol temizlenmedi")
+        for yol in ("api/dosya/zzzz", "api/dosya/0123456789", "api/yok"):
+            kod, _, _ = sv.api(yol)
+            self.kontrol(kod == 404, f"{yol} -> {kod}")
+        kod, metin, _ = sv.api("api/metin")
+        self.kontrol("Yedek tamam" in metin and "haftalık özet" in metin.lower(), "/api/metin şerit notunu ya da dosyayı göstermiyor")
+
+        # insan notu tahtaya sürükleyerek sahiplenir
+        s = self.sayfa()
+        sk = s.locator(".sk", has_text="Disk %90")
+        self.kontrol(sk.count() == 1 and "uyari" in (sk.get_attribute("class") or ""), "uyarı notu şeritte uyarı olarak görünmüyor")
+        self.surukle(s, sk, self.sutun_kutusu(s, 1))
+        self.kontrol(self.bekle(lambda: any(k.get("kaynak") == "Denetçi" for k in self.kartlar())), "ajan notu tahtaya sürüklenemedi")
+        s.locator("#tahta .kart .kim", has_text="Denetçi").wait_for()
+        s.locator(".sk", has_text="Yedek").locator(".x").click()
+        self.kontrol(self.bekle(lambda: not any(x["metin"].startswith("Yedek") for x in sv.durum()["serit"])), "şerit notu × ile kalkmadı")
+        self.duzen(s, "şerit dolu")
+        self.foto(s, "serit")
+
+
+# ---------------------------------------------------------------- (h) kaos
+
+class Kaos(Persona):
+    ad = "kaos"
+    baslik = "Kaos: uzun yazı, emoji, HTML, hızlı tık, sınırlar, geri al zinciri, yeniden başlatma"
+
+    def senaryo(self):
+        sv = self.sunucu
+        s = self.sayfa()
+        ali = sv.sutun_id("gorev", "Ali")
+
+        # çok uzun yazı: sınır mesajı, yazı kutuda kalır
+        uzun = "Çok uzun bir not " * 7
+        self.sutun_kutusu(s, 0).locator(".ekle").click()
+        s.keyboard.type(uzun.strip())
+        s.keyboard.press("Enter")
+        self.kontrol(self.bildirim(s, "en çok"), "uzun yazıda sınır mesajı yok")
+        self.kontrol(len(self.sutun_kutusu(s, 0).locator(".ekle").input_value()) > 0, "reddedilen yazı kutudan silindi")
+        self.sutun_kutusu(s, 0).locator(".ekle").fill("")
+        s.keyboard.press("Escape")
+
+        # 90 harflik kart, emoji, HTML benzeri yazı
+        dolu = "Uzun ama sınırda " + "x" * 50 + " son kelimeler burada bitiyor tamam"
+        dolu = dolu[:90]
+        xss = "<img src=x onerror=alert(1)>"
+        for m in (dolu, "Kutlama 🎉🎂 👩‍💻 hazır", xss, "<script>alert(2)</script>", "a & b < c > d \" ' `"):
+            kod, j, _ = sv.islem(tip="kart_ekle", tahta="gorev", sutun=ali, metin=m)
+            self.kontrol(kod == 200, f"kart eklenemedi: {m!r} {j}")
+        time.sleep(0.6)
+        self.kontrol(s.locator("#tahta img").count() == 0 and s.locator("#tahta script").count() == 0, "HTML yazı DOM'a eleman olarak girdi")
+        self.kontrol(s.locator("#tahta .kart", has_text="onerror").count() == 1, "HTML benzeri yazı düz metin olarak görünmüyor")
+        k = s.locator("#tahta .kart", has_text="Uzun ama")
+        self.kontrol(dolu in (k.get_attribute("title") or ""), "kesilen uzun kartın tamamı (title) okunamıyor")
+        self.duzen(s, "uzun/emoji/HTML")
+
+        # Ali dolu (6): kutu kapanır; sürükleyerek doldurmaya çalış
+        sv.islem(tip="kart_ekle", tahta="gorev", sutun=ali, metin="Altıncı")
+        s.locator("#tahta .sutun").nth(0).locator(".ekle[disabled]").wait_for(timeout=3000)
+        self.duzen(s, "dolu sütun")
+        self.foto(s, "01-dolu")
+        ayse = sv.sutun_id("gorev", "Ayşe")
+        sv.islem(tip="kart_ekle", tahta="gorev", sutun=ayse, metin="Fazladan")
+        s.locator("#tahta .kart", has_text="Fazladan").wait_for()
+        self.surukle(s, s.locator("#tahta .kart", has_text="Fazladan"), self.sutun_kutusu(s, 0))
+        self.kontrol(self.bildirim(s, "dolu"), "dolu sütuna sürükleyince mesaj yok")
+
+        # Askıda 8 sınırı
+        for i in range(8):
+            sv.islem(tip="kart_ekle", tahta="gorev", sutun="askida", metin=f"Askı {i} " + "uzun yazı " * 6)
+        time.sleep(0.5)
+        self.duzen(s, "askıda dolu")
+        self.foto(s, "02-askida-dolu")
+        self.surukle(s, s.locator("#tahta .kart", has_text="Fazladan"), s.locator("#tahta .b-askida"))
+        self.kontrol(self.bildirim(s, "dolu"), "dolu Askıda'ya sürükleyince mesaj yok")
+
+        # bitti: 12 üstü sessizce arşive
+        for i in range(14):
+            kod, j, _ = sv.islem(tip="kart_ekle", tahta="gorev", sutun=sv.sutun_id("gorev", "Ortak"), metin=f"Biten {i}")
+            sv.islem(tip="kart_tasi", tahta="gorev", id=self.kart_bul(f"Biten {i}")["id"], sutun="bitti")
+        self.kontrol(sum(1 for k in self.kartlar() if k["sutun"] == "bitti") == 12, "Bitti 12 ile sınırlanmadı")
+        time.sleep(0.5)
+        self.duzen(s, "bitti dolu")
+        self.foto(s, "03-bitti-dolu")
+
+        # hızlı çift/üçlü tık
+        k = s.locator("#tahta .kart", has_text="Kutlama")
+        k.click(click_count=3, delay=30)
+        time.sleep(0.6)
+        if s.locator("#tahta .kart input").count():
+            s.keyboard.press("Escape")
+        b = k.bounding_box()
+        for _ in range(6):
+            s.mouse.click(b["x"] + 10, b["y"] + 10)
+            time.sleep(0.35)
+        self.kontrol(self.bekle(lambda: self.kart_bul("Kutlama")["cizili"] is False), "6 tek tıktan sonra kart çizili kaldı")
+
+        # geri al zinciri
+        silinecek = [x["id"] for x in self.kartlar() if x["metin"].startswith("Biten")][:5]
+        for kid in silinecek:
+            sv.islem(tip="kart_sil", tahta="gorev", id=kid)
+        time.sleep(0.4)
+        s.locator("body").click(position={"x": 5, "y": 880})
+        for _ in range(5):
+            s.keyboard.press("Control+z")
+            time.sleep(0.15)
+        self.kontrol(self.bekle(lambda: all(any(x["id"] == kid for x in self.kartlar()) for kid in silinecek)), "geri al zinciri tüm kartları getirmedi")
+        s.keyboard.press("Control+z")
+        self.kontrol(self.bildirim(s, "geri alınacak"), "geri alınacak bir şey kalmayınca mesaj yok")
+
+        # sütun ekle (sınıra kadar), adlandır (HTML ad), sil
+        for ad in ("Proje X", "Proje Y"):
+            self.yanitlar.append(("prompt", ad))
+            s.locator("button", has_text="+ sütun").first.click()
+            time.sleep(0.4)
+        self.kontrol(len(sv.durum()["tahtalar"]["gorev"]["sutunlar"]) == 6, "6 sütuna çıkılamadı")
+        btn = s.locator("button", has_text="+ sütun")
+        self.kontrol(btn.count() == 0 or btn.first.is_disabled(), "sınırdayken + sütun hâlâ tıklanabilir")
+        self.duzen(s, "6 sütun")
+        self.foto(s, "04-alti-sutun")
+        self.yanitlar.append(("prompt", "<b>kalın</b>"))
+        s.locator("#tahta .baslik .ad", has_text="Proje Y").dblclick()
+        self.bekle(lambda: any(x["ad"] == "<b>kalın</b>" for x in sv.durum()["tahtalar"]["gorev"]["sutunlar"]))
+        self.kontrol(s.locator("#tahta .baslik b").count() == 0, "sütun adı HTML olarak yorumlandı")
+        for ad in ("Proje X", "<b>kalın</b>"):
+            bas = s.locator("#tahta .sutun", has_text=ad).locator(".baslik")
+            bas.hover()
+            self.yanitlar.append(("confirm", True))
+            try:
+                bas.locator(".sil").click(timeout=2000)
+            except Exception:
+                self.basarisiz.append(f"'{ad}' sütununun ×'ine tıklanamadı")
+            time.sleep(0.4)
+        self.kontrol(len(sv.durum()["tahtalar"]["gorev"]["sutunlar"]) == 4, "eklenen sütunlar silinemedi")
+        kod, j, _ = sv.islem(tip="sutun_sil", tahta="gorev", id=ali)
+        self.kontrol(kod == 400 and ("kart" in j["hata"]), f"dolu sütun silme mesajı belirsiz: {j}")
+        # son sütun silinmemeli
+        t = sv.durum()["tahtalar"]["dosya"]
+        for x in t["sutunlar"]:
+            sv.islem(tip="sutun_sil", tahta="dosya", id=x["id"])
+        self.kontrol(len(sv.durum()["tahtalar"]["dosya"]["sutunlar"]) >= 1, "son dosya sütunu da silinebildi")
+        kod, j, _ = sv.api("api/dosya?ad=a.txt&kim=Biri", ham=b"x", basliklar={"Content-Type": "application/octet-stream"})
+        self.kontrol(kod == 201, f"sütunlar silindikten sonra dosya yüklenemiyor: {kod}")
+
+        # sunucu yeniden başlar: ekran kopuk der, sonra kendiliğinden bağlanır, veri yerinde
+        sv.islem(tip="kart_ekle", tahta="gorev", sutun=sv.sutun_id("gorev", "Can"), metin="Kapanmadan hemen önce")
+        sv.durdur()
+        try:
+            s.wait_for_selector("#baglanti.kopuk", timeout=6000, state="attached")
+        except Exception:
+            self.basarisiz.append("sunucu düşünce ekran 'kopuk' demedi")
+        self.sutun_kutusu(s, 2).locator(".ekle").click()
+        s.keyboard.type("Kopukken yazılan")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bildirim(s, "ulaşılamadı"), "kopukken eklemede mesaj yok")
+        self.kontrol(self.sutun_kutusu(s, 2).locator(".ekle").input_value() == "Kopukken yazılan", "kopukken yazılan kayboldu")
+        self.foto(s, "05-kopuk")
+        sv.baslat()
+        try:
+            s.wait_for_selector("#baglanti.canli", timeout=10000, state="attached")
+        except Exception:
+            self.basarisiz.append("sunucu dönünce ekran yeniden bağlanmadı")
+        self.kontrol(self.kart_bul("Kapanmadan hemen önce") is not None, "yeniden başlatmadan hemen önceki kart kayboldu")
+        self.sutun_kutusu(s, 2).locator(".ekle").click()
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: self.kart_bul("Kopukken yazılan")), "bağlantı dönünce kart eklenemedi")
+        self.duzen(s, "son")
+        self.foto(s, "06-son")
+
+
+PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos]
+
+
+def tarayici_ac(pw, gizli):
+    """Playwright'ın beklediği Chromium yoksa kurulu başka bir Chromium sürümünü dener."""
+    try:
+        return pw.chromium.launch(headless=gizli)
+    except Exception as h:
+        import glob
+        kok = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.join(
+            os.environ.get("LOCALAPPDATA", os.path.expanduser("~/.cache")), "ms-playwright")
+        adaylar = sorted(glob.glob(os.path.join(kok, "chromium-*", "chrome-*", "chrome.exe"))
+                         + glob.glob(os.path.join(kok, "chromium-*", "chrome-*", "chrome"))
+                         + glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-*/chrome")))
+        if not adaylar:
+            raise h
+        return pw.chromium.launch(headless=gizli, executable_path=adaylar[-1])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("-p", "--persona", help="virgülle: " + ",".join(p.ad for p in PERSONALAR))
+    ap.add_argument("--cikti", help="ekran görüntüsü ve günlük dizini")
+    ap.add_argument("--goster", action="store_true", help="tarayıcıyı görünür aç")
+    ap.add_argument("--json", help="sonuçları bu dosyaya da yaz")
+    a = ap.parse_args()
+    secim = [p for p in PERSONALAR if not a.persona or p.ad in a.persona.split(",")]
+    cikti = a.cikti or tempfile.mkdtemp(prefix="khipu-persona-")
+    os.makedirs(cikti, exist_ok=True)
+    sonuclar = []
+    with sync_playwright() as pw:
+        tarayici = tarayici_ac(pw, not a.goster)
+        for P in secim:
+            p = P(pw, tarayici, cikti, a.goster)
+            print(f"-- {p.ad}: {p.baslik}", flush=True)
+            p.calistir()
+            durum = "GEÇTİ" if not p.basarisiz else "KALDI"
+            print(f"   {durum} ({p.sure:.1f} sn)")
+            for b in p.basarisiz:
+                print("   x " + b)
+            for u in p.ux:
+                print("   ~ " + u)
+            for n in p.notlar:
+                print("     " + n.replace("\n", "\n     "))
+            sonuclar.append({"persona": p.ad, "gecti": not p.basarisiz, "basarisiz": p.basarisiz, "ux": p.ux})
+        tarayici.close()
+    gecen = sum(1 for r in sonuclar if r["gecti"])
+    print(f"\n{gecen}/{len(sonuclar)} persona geçti. Ekran görüntüleri: {cikti}")
+    if a.json:
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump(sonuclar, f, ensure_ascii=False, indent=1)
+    return 0 if gecen == len(sonuclar) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
