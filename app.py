@@ -312,6 +312,28 @@ def kart_metni(o):
     return (metin if metin.strip() else ham), b
 
 
+def katla(s):
+    return str(s or "").replace("İ", "i").replace("I", "ı").lower().strip()
+
+
+# kişi sütunlu tahtalarda sütunlar adlarına göre Türkçe alfabe sırasında durur;
+# "Ajanlar" ve "Ortak" her zaman en sağda (Ortak en sonda)
+ISIMLI_TAHTALAR = ("gorev", "dosya")
+SAG_SUTUNLAR = ("ajanlar", "ortak")
+TR_ABC = "abcçdefgğhıijklmnoöprsştuüvyz"
+
+
+def sutun_sira_anahtari(s):
+    ad = katla(s["ad"])
+    sag = SAG_SUTUNLAR.index(ad) + 1 if ad in SAG_SUTUNLAR else 0
+    return sag, [TR_ABC.index(c) if c in TR_ABC else 100 + ord(c) for c in ad]
+
+
+def sutun_sirala(ad, t):
+    if ad in ISIMLI_TAHTALAR:
+        t["sutunlar"].sort(key=sutun_sira_anahtari)
+
+
 def gocur(d):
     """Eski kayıtları güncel biçime getirir."""
     tt = d["tahtalar"]
@@ -343,8 +365,12 @@ def gocur(d):
 def yukle():
     if os.path.exists(DOSYA):
         with open(DOSYA, encoding="utf-8") as f:
-            return gocur(json.load(f))
-    return bos_durum()
+            d = gocur(json.load(f))
+    else:
+        d = bos_durum()
+    for ad, t in d["tahtalar"].items():
+        sutun_sirala(ad, t)
+    return d
 
 
 D = yukle()
@@ -385,10 +411,6 @@ def sutunlu(ad):
     if not (t.get("kartli") or t.get("dosyali")):
         raise Hata("Bu tahtada sütun yok")
     return t
-
-
-def katla(s):
-    return str(s or "").replace("İ", "i").replace("I", "ı").lower().strip()
 
 
 def dosya_bul(did):
@@ -694,6 +716,7 @@ def islem(o):
         if len(t["sutunlar"]) >= SUTUN_MAX:
             raise Hata(f"En çok {SUTUN_MAX} sütun sığar")
         t["sutunlar"].append({"id": yeni_id(), "ad": temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")})
+        sutun_sirala(ad, t)
 
     elif tip == "sutun_adi":
         t = sutunlu(ad)
@@ -703,6 +726,7 @@ def islem(o):
                 break
         else:
             raise Hata("Sütun bulunamadı")
+        sutun_sirala(ad, t)
 
     elif tip == "sutun_sil":
         t = sutunlu(ad)

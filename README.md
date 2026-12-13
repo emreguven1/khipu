@@ -20,6 +20,7 @@ Kartların oluşturulma, taşınma ve silinme zamanları gizli tutulur, ekranda 
 
 Sütunlar: araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıklanınca adı değişir,
 başlıktaki `×` boş sütunu kaldırır. Dolu sütun silinmez; ekranda kaç kart/dosya olduğu söylenir.
+Kim ne yapıyor ve Dosyalar'da sütunlar ada göre alfabe sırasında durur (Türkçe harf sırası); `Ajanlar` ve `Ortak` hep en sağda, `Ortak` en sonda.
 
 Kısayollar: `1–4` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Esc` yazma kutusundan çık ·
 `Ctrl+Z` geri al (silinen kart, çöpe atılan ya da silinen dosya, çizim; ne geri geldiği ekranda yazılır).

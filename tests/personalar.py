@@ -955,7 +955,7 @@ class Dosyaci(Persona):
 
         # sütunlar arası sürükle
         s.locator("#tahta .dosya", has_text="görsel.png").wait_for()
-        self.surukle(s, s.locator("#tahta .dosya", has_text="görsel.png"), s.locator("#tahta .dsutun").nth(3))
+        self.surukle(s, s.locator("#tahta .dosya", has_text="görsel.png"), s.locator("#tahta .dsutun").last)   # Ortak her zaman en sağda
         ortak = self.sunucu.sutun_id("dosya", "Ortak")
         self.kontrol(self.bekle(lambda: self.dosya("görsel.png")["sutun"] == ortak), "dosya sütunlar arası taşınmadı")
 
