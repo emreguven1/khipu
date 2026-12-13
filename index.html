@@ -481,7 +481,7 @@ function ustCiz() {
       title: `${gecti} tarihi geçmiş, ${yakin} yaklaşan`}));
     return b;
   }));
-  $("#cizim-araclari").style.display = t.dosyali ? "none" : "";
+  $("#cizim-araclari").style.display = t.dosyali || t.tuval ? "none" : "";   // karalamanın kendi araç çubuğu var
   const sutunlu = t.kartli || t.dosyali, yer = sutunlu && t.sutunlar.length < D.sinir.sutun_max;
   $("#yeni-sutun").style.display = $("#yeni-sutun-ayrac").style.display = sutunlu ? "" : "none";
   $("#yeni-sutun").disabled = !yer;
@@ -490,7 +490,7 @@ function ustCiz() {
   $("#yol").replaceChildren(document.createTextNode(`KHIPU / ${iki(sira)} / `), el("b", {text: t.ad}));
   telemetri();
   $("#geri").disabled = !D.cop_sayisi;
-  if (t.dosyali) return;
+  if (t.dosyali || t.tuval) return;   // tuval sekmesi öbür sekmelerin çizim aracına dokunmaz
   if (!t.kartli && mod === "kart") mod = "kalem";
   yenile($("#araclar"), [mod, t.kartli].join(), () => ARACLAR.filter(([k]) => k !== "kart" || t.kartli).map(([k, ad, tus]) =>
     el("button", {class: "arac" + (k === mod ? " on" : ""), title: `Kısayol: ${tus}`, onclick: () => { mod = k; ciz(); }},
@@ -1024,8 +1024,11 @@ function yaziAc(p) {
   yaziAcik = true;
   const inp = el("input", {class: "yazi-girisi", maxlength: D.sinir.yazi_harf, placeholder: "yaz, Enter",
     style: `left:${p[0]}px;top:${p[1] - 30}px;color:${CIZIM_RENK[renk]}`});
-  tahtaEl.append(inp); setTimeout(() => inp.focus(), 0);
+  tahtaEl.append(inp);
+  // hemen odakla: hızlı yazan kişinin ilk harfi kısayol sayılmasın (N yeni not kutusuna kaçıyordu)
+  inp.focus({preventScroll: true});
   let bitti = false;
+  setTimeout(() => { if (!bitti && document.activeElement !== inp) inp.focus({preventScroll: true}); }, 0);
   const kapat = kaydet => {
     if (bitti) return; bitti = true; yaziAcik = false;
     const v = inp.value.trim(); inp.remove();
@@ -1042,7 +1045,7 @@ $("#geri").onclick = geriAl;
 $("#yeni-sutun").onclick = sutunEkle;
 $("#temizle").onclick = () => { if (confirm("Bu tahtadaki tüm çizimler silinsin mi? (Geri al ile geri gelir)")) gonder({tip: "cizim_temizle", tahta: aktif}); };
 document.addEventListener("keydown", e => {
-  if (e.target.closest("input")) {
+  if (e.target.closest("input,textarea,select,[contenteditable]")) {   // yazarken kısayol yok
     if (e.key === "Escape" && e.target.classList.contains("ekle")) e.target.blur();   // yazı kutuda kalır
     return;
   }
