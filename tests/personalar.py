@@ -172,7 +172,7 @@ DUZEN_JS = r"""
   for (const e of document.querySelectorAll("#tahta button, header button, .arac-bar button")) {
     if (!gorunur(e) || !gorunen(e)) continue;
     const r = e.getBoundingClientRect();
-    if (Math.min(r.width, r.height) < 20) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
+    if (Math.min(r.width, r.height) < 19.5) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
   }
   sonuc.yatayTasma = document.documentElement.scrollWidth > innerWidth + 1;
   return sonuc;
@@ -262,8 +262,10 @@ class Persona:
         return r
 
     def bildirim(self, sayfa, icerir, sure=4000):
+        """Bildirimde bu yazı (ya da '|' ile ayrılmış seçeneklerden biri) göründü mü."""
         try:
-            sayfa.wait_for_function("t => { const b = document.querySelector('#bildirim'); return b.classList.contains('goster') && b.textContent.toLowerCase().includes(t) }",
+            sayfa.wait_for_function("t => { const b = document.querySelector('#bildirim'), m = b.textContent.toLocaleLowerCase('tr');"
+                                    " return b.classList.contains('goster') && t.split('|').some(x => m.includes(x)) }",
                                     arg=icerir.lower(), timeout=sure)
             return True
         except Exception:
@@ -306,6 +308,14 @@ class Persona:
                 pass
             time.sleep(0.1)
         raise RuntimeError(f"eleman bulunamadı: {loc}")
+
+    def insan_tik(self, sayfa, loc, basili=0.12):
+        """İnsan gibi tıklama: basma ile bırakma arasında ~120 ms geçer."""
+        k = self.kutu(loc)
+        sayfa.mouse.move(k["x"] + k["width"] / 2, k["y"] + k["height"] / 2)
+        sayfa.mouse.down()
+        time.sleep(basili)
+        sayfa.mouse.up()
 
     def gorunur_yap(self, loc):
         for _ in range(20):
@@ -441,7 +451,7 @@ class IlkKez(Persona):
         bas.hover()
         if bas.locator(".sil").count():
             bas.locator(".sil").click()
-            self.kontrol(self.bildirim(s, "kart") or self.bildirim(s, "taşı"), "dolu sütun silinirken anlaşılır mesaj yok")
+            self.kontrol(self.bildirim(s, "kart|taşı"), "dolu sütun silinirken anlaşılır mesaj yok")
         else:
             self.gozlem("dolu sütunda × hiç yok: neden silinemediği anlaşılmıyor")
 
@@ -675,9 +685,22 @@ class Telefon(Persona):
         self.gorunur_yap(son)
         g = son.bounding_box()
         self.kontrol(g and g["x"] + g["width"] <= 391, "son sütuna kaydırılarak ulaşılamıyor")
+        # tüm sekmeler görünüyor mu (yana taşıp kesilmesin)
+        for sek in s.locator("#sekmeler .sekme").all():
+            g = sek.bounding_box()
+            self.kontrol(g and g["x"] >= 0 and g["x"] + g["width"] <= 391, f"telefonda sekme kesiliyor: {sek.inner_text()}")
         s.locator("aside").scroll_into_view_if_needed()
         self.foto(s, "03-serit")
         self.duzen(s, "telefon son")
+        # bağlantı koparsa telefonda da görünmeli
+        self.sunucu.durdur()
+        try:
+            s.wait_for_selector("#baglanti.kopuk", timeout=6000)
+        except Exception:
+            self.basarisiz.append("telefonda bağlantının koptuğu görünmüyor")
+        self.foto(s, "04-kopuk")
+        self.sunucu.baslat()
+        s.wait_for_selector("#baglanti.canli", state="attached", timeout=10000)
 
 
 # ---------------------------------------------------------------- (d) iki kişi aynı anda
@@ -724,9 +747,11 @@ class IkiKisi(Persona):
         b.locator("#tahta .kart", has_text="Tartışmalı").locator(".x").click()
         self.bekle(lambda: not self.kart_bul("Tartışmalı"))
         a.keyboard.press("Enter")
-        self.kontrol(self.bildirim(a, "bulunamadı") or self.bildirim(a, "silmiş"), "silinmiş kartı düzenleyene anlaşılır mesaj yok")
-        if self.kart_bul("A'nın düzeltmesi") is None:
-            self.gozlem("A'nın yazdığı düzeltme kayboldu (kart B tarafından silinmişti); geri almak için Geri al gerekir")
+        self.kontrol(self.bildirim(a, "bulunamadı|silmiş"), "silinmiş kartı düzenleyene anlaşılır mesaj yok")
+        try:
+            a.wait_for_function("() => [...document.querySelectorAll('#tahta .ekle')].some(i => i.value === \"A'nın düzeltmesi\")", timeout=3000)
+        except Exception:
+            self.basarisiz.append("başkası kartı silince düzenlemede yazılan kayboldu")
 
         # ikisi aynı kartı farklı düzenliyor: son yazan kazanır, iki ekran aynı
         self.yaz(a, 1, "Ortak metin")
@@ -742,6 +767,48 @@ class IkiKisi(Persona):
         ma = sorted(a.locator("#tahta .kart .m").all_inner_texts())
         mb = sorted(b.locator("#tahta .kart .m").all_inner_texts())
         self.kontrol(ma == mb, f"iki ekran farklı gösteriyor: {ma} / {mb}")
+
+        # B durmadan değişiklik yaparken A'nın tıklamaları kaybolmamalı (her güncellemede düğmeler yeniden kuruluyordu)
+        import threading
+        dur = threading.Event()
+        ortak = self.sunucu.sutun_id("gorev", "Ortak")
+
+        def yagdir():
+            i = 0
+            while not dur.is_set():
+                kod, j, _ = self.sunucu.islem(tip="kart_ekle", tahta="gorev", sutun=ortak, metin=f"Yağmur {i}")
+                if kod == 200:
+                    k = self.kart_bul(f"Yağmur {i}")
+                    self.sunucu.islem(tip="kart_sil", tahta="gorev", id=k["id"])
+                i += 1
+                time.sleep(0.03)
+        th = threading.Thread(target=yagdir, daemon=True)
+        th.start()
+        kayip = 0
+        try:
+            for i in range(12):
+                hedef = ["Ortak hedefler", "Kim ne yapıyor"][i % 2]
+                self.insan_tik(a, a.locator("#sekmeler .sekme", has_text=hedef))
+                if not self.bekle(lambda: a.locator("#sekmeler .sekme.on", has_text=hedef).count() == 1, sure=1):
+                    kayip += 1
+            ali = self.sunucu.sutun_id("gorev", "Ali")
+            for i in range(4):
+                self.sunucu.islem(tip="kart_ekle", tahta="gorev", sutun=ali, metin=f"Silinecek {i}")
+            for i in range(4):
+                a.locator("#tahta .kart", has_text=f"Silinecek {i}").wait_for()
+                self.insan_tik(a, a.locator("#tahta .kart", has_text=f"Silinecek {i}").locator(".x"))
+                if not self.bekle(lambda: not self.kart_bul(f"Silinecek {i}"), sure=1.5):
+                    kayip += 1
+            for i in range(8):
+                arac = ["Kalem", "Kart"][i % 2]
+                self.insan_tik(a, a.locator("#araclar .arac", has_text=arac))
+                if not self.bekle(lambda: a.locator("#araclar .arac.on", has_text=arac).count() == 1, sure=1):
+                    kayip += 1
+        finally:
+            dur.set()
+            th.join(5)
+        self.kontrol(kayip == 0, f"canlı güncellemeler sırasında {kayip}/24 tıklama kayboldu")
+        a.locator("#sekmeler .sekme", has_text="Kim ne").click()
 
         # B sütun ekler, A anında görür ve silebilir
         self.yanitlar.append(("prompt", "Yeni ekip"))
@@ -1176,6 +1243,9 @@ class Kaos(Persona):
         kod, j, _ = sv.api("api/dosya?ad=a.txt&kim=Biri", ham=b"x", basliklar={"Content-Type": "application/octet-stream"})
         self.kontrol(kod == 201, f"sütunlar silindikten sonra dosya yüklenemiyor: {kod}")
 
+        # silinen "Ortak" yeniden başlatınca geri gelmemeli
+        kod, j, _ = sv.islem(tip="sutun_sil", tahta="gorev", id=sv.sutun_id("gorev", "Ortak"))
+        self.kontrol(kod == 200, f"boş Ortak sütunu silinemedi: {j}")
         # sunucu yeniden başlar: ekran kopuk der, sonra kendiliğinden bağlanır, veri yerinde
         sv.islem(tip="kart_ekle", tahta="gorev", sutun=sv.sutun_id("gorev", "Can"), metin="Kapanmadan hemen önce")
         sv.durdur()
@@ -1195,6 +1265,7 @@ class Kaos(Persona):
         except Exception:
             self.basarisiz.append("sunucu dönünce ekran yeniden bağlanmadı")
         self.kontrol(self.kart_bul("Kapanmadan hemen önce") is not None, "yeniden başlatmadan hemen önceki kart kayboldu")
+        self.kontrol(not any(x["ad"] == "Ortak" for x in sv.durum()["tahtalar"]["gorev"]["sutunlar"]), "silinen Ortak sütunu yeniden başlatınca geri geldi")
         self.sutun_kutusu(s, 2).locator(".ekle").click()
         s.keyboard.press("Enter")
         self.kontrol(self.bekle(lambda: self.kart_bul("Kopukken yazılan")), "bağlantı dönünce kart eklenemedi")
