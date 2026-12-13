@@ -107,6 +107,7 @@ def bos_durum():
         "serit": [],
         "arsiv": [],
         "cop": [],
+        "gocler": ["ortak"],
     }
 
 
@@ -319,8 +320,11 @@ def gocur(d):
         h.setdefault("tarihli", True)
         h.setdefault("kap", 8)
     g = tt.get("gorev")
-    if g and len(g["sutunlar"]) < SUTUN_MAX and not any(s["ad"].lower() == "ortak" for s in g["sutunlar"]):
-        g["sutunlar"].append({"id": yeni_id(), "ad": "Ortak"})
+    gocler = d.setdefault("gocler", [])   # bir kez yapılan göçler: silinen "Ortak" her açılışta geri gelmesin
+    if "ortak" not in gocler:
+        if g and len(g["sutunlar"]) < SUTUN_MAX and not any(s["ad"].lower() == "ortak" for s in g["sutunlar"]):
+            g["sutunlar"].append({"id": yeni_id(), "ad": "Ortak"})
+        gocler.append("ortak")
     if "dosya" not in tt:
         tt["dosya"] = dosya_tahtasi_bos()
     for t in tt.values():
