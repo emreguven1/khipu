@@ -118,6 +118,7 @@ const CSS = `
   background:#FAF9F6;border-bottom:1px solid #C84B31;min-width:80px}
 .tv-ek-bag .tv-ed{font-size:14px;background:#FAF9F6;border:1px solid #C84B31;border-radius:2px;padding:1px 5px;white-space:pre;min-width:40px;text-align:center}
 .tv-ed:empty::before{content:attr(data-bos);color:#9C998F}
+.tv-ed::selection{background:rgba(200,75,49,.22)}
 .tv-ust{position:absolute;inset:0;pointer-events:none}
 .tv-sec{position:absolute;border:1px solid #C84B31;pointer-events:none}
 .tv-sec.ince{border-color:rgba(200,75,49,.55)}
@@ -539,7 +540,7 @@ let gorunumZaman = null;
 function gorunumUygula() {
   const {x, y, z} = gorunum;
   dunya.style.transform = `translate(${x}px,${y}px) scale(${z})`;
-  dunya.style.setProperty("--iz", String(1 / z));
+  dunya.style.setProperty("--iz", String(Math.min(3, 1 / z)));   // çerçeve adı ekranda hep okunur boyda (çok uzakta küçülür)
   let a = 20 * z;
   while (a < 14) a *= 2;
   while (a >= 28) a /= 2;
@@ -765,7 +766,7 @@ function duzenle(id, yeniler) {
   duzenKonum();
   ed.focus({preventScroll: true});
   const r = document.createRange(); r.selectNodeContents(ed);
-  if (yeniler) r.collapse(false);
+  r.collapse(false);   // imleç sona: yanlış tuşla yazı silinmesin
   const sec = getSelection(); sec.removeAllRanges(); sec.addRange(r);
   ed.addEventListener("input", () => {
     const sinir = HARF[n.tur];
@@ -802,7 +803,7 @@ function duzenKonum() {
     Object.assign(st, {left: n.x + "px", top: n.y + "px", width: n.oto !== false ? "auto" : n.w + "px", height: "auto"});
     Object.assign(ed.style, {fontSize: (n.boyut || 24) + "px", color: koyu, width: n.oto !== false ? "auto" : "100%"});
   } else if (n.tur === "cerceve") {
-    const iz = 1 / gorunum.z;
+    const iz = Math.min(3, 1 / gorunum.z);
     Object.assign(st, {left: n.x + "px", top: (n.y - 28 * iz) + "px", width: "auto", height: 22 * iz + "px"});
     ed.style.fontSize = 12 * iz + "px";
   } else if (n.tur === "bag") {
