@@ -4,6 +4,8 @@
   3 gün kala ve günü gelince sabah hatırlatma.
 - Dosya konusu: /khipu [kısa açıklama] ile dosya yükleme (dosyanın altına yazılır
   ya da dosyaya yanıt olarak). Dosya gönderenin sütununa gider.
+  Dosya yoksa komuttaki (ya da yanıt verilen mesajdaki) bağlantılar kaydedilir;
+  yalnız adres saklanır, içerik (ör. Drive klasörü) indirilmez.
 - Kurulum: konunun içinde bir kez /khipu_burasi (ikisi aynı konu) ya da /khipu_burasi not | dosya.
 
 Yalnız standart kitaplık. Jeton /gizli/telegram_token, ayarlar /veri/telegram.json.
@@ -34,8 +36,10 @@ ADRES = os.environ.get("KHIPU_ADRES", "http://localhost:3003")
 KAPALI = ("bitti", "vazgectik")
 YARDIM = ("<b>Khipu komutları</b>\n"
           "/khipu <i>kısa açıklama</i> — dosyanın altına yaz ya da dosyaya yanıt ver: Khipu'ya yükler\n"
+          "/khipu <i>bağlantı kısa açıklama</i> — bağlantıyı (ör. Drive klasörü) kaydeder; "
+          "bağlantılı bir mesaja yanıt da olur\n"
           "/khipu_yaklasan — önümüzdeki 14 günün tarihleri\n"
-          "/khipu_ben <i>Ad</i> — dosyaların hangi sütuna gideceği\n"
+          "/khipu_ben <i>Ad</i> — dosya ve bağlantıların hangi sütuna gideceği\n"
           "/khipu_burasi — bu konuyu Khipu'ya bağla (bir kez; yalnız biri için: not | dosya)")
 
 
@@ -292,11 +296,75 @@ def kisi(gonderen):
     return gonderen.get("first_name") or "Telegram", ortak["id"]
 
 
+URL_RE = re.compile(r"https?://[^\s<>\"]+", re.I)
+URL_SON = ".,;:!?)]}»”’'\""
+# açıklamanın başında/sonunda anlamsız kalan sözler ("bunu yükle", "şunu ekle", "kaydet")
+DOLGU_KENAR = {"bunu", "şunu", "onu", "bunları", "şunları", "yükle", "yükler", "yükleyin", "yükleyelim",
+               "yükler misin", "ekle", "ekler", "ekleyin", "ekleyelim", "kaydet", "kaydeder", "kaydedin", "kaydedelim",
+               "lütfen", "buraya", "khipu'ya", "khipuya", "khipu"}
+# tek başına kalırsa açıklama sayılmayan sözler ("bu linki kaydet" -> boş)
+DOLGU_TEK = DOLGU_KENAR | {"bu", "şu", "link", "linki", "linkini", "bağlantı", "bağlantıyı", "bağlantısını", "klasör", "klasörü",
+                           "dosya", "dosyayı", "ve", "de", "da", "misin", "mısın"}
+
+
+def _parca(metin, bas, n):
+    """Telegram varlık konumları UTF-16 birimiyle sayılır."""
+    b = metin.encode("utf-16-le")
+    return b[bas * 2:(bas + n) * 2].decode("utf-16-le", "ignore")
+
+
+def baglantilar(m):
+    """Mesajdaki bağlantılar: [(metinde geçen hali ya da None, adres)]. Önce Telegram varlıkları, sonra düz arama."""
+    if not m:
+        return []
+    metin = m.get("text") or m.get("caption") or ""
+    varliklar = m.get("entities") or m.get("caption_entities") or []
+    sonuc = []
+    for v in varliklar:
+        if v.get("type") == "url":
+            ham = _parca(metin, v.get("offset", 0), v.get("length", 0)).strip()
+            adres = ham if re.match(r"^[a-z][a-z0-9+.-]*://", ham, re.I) else "https://" + ham
+            sonuc.append((ham, adres))
+        elif v.get("type") == "text_link" and v.get("url"):
+            sonuc.append((None, v["url"]))
+    for x in URL_RE.finditer(metin):
+        ham = x.group(0).rstrip(URL_SON)
+        sonuc.append((ham, ham))
+    gorulen, tek = set(), []
+    for ham, adres in sonuc:
+        if ham and any(ham != h and ham in h for h, _ in sonuc if h):   # uzun halinin parçası
+            continue
+        if adres not in gorulen:
+            gorulen.add(adres)
+            tek.append((ham, adres))
+    return tek
+
+
+def aciklama_temizle(s):
+    """Baştaki/sondaki dolgu sözlerini ve noktalamayı atar; geriye anlamlı bir şey kalmazsa boş."""
+    sozler = " ".join(str(s or "").replace("’", "'").split()).split(" ")
+    yalin = lambda w: A.katla(w.strip(".,;:!?-–—→>()[]\"'«»…"))
+    while sozler and (not yalin(sozler[0]) or yalin(sozler[0]) in DOLGU_KENAR):
+        sozler.pop(0)
+    while sozler and (not yalin(sozler[-1]) or yalin(sozler[-1]) in DOLGU_KENAR
+                      or " ".join(map(yalin, sozler[-2:])) in DOLGU_KENAR):
+        sozler.pop()
+    if all(yalin(w) in DOLGU_TEK or not yalin(w) for w in sozler):
+        return ""
+    return " ".join(sozler).strip(" ,;:-–—")
+
+
+def kisalt(aciklama):
+    if aciklama and len(aciklama) > A.ACIKLAMA_HARF:
+        return aciklama[:A.ACIKLAMA_HARF - 1] + "…"
+    return aciklama
+
+
 def dosya_yukle(m, aciklama):
     hedef = ekli_dosya(m) and m or ekli_dosya(m.get("reply_to_message")) and m["reply_to_message"]
     if not hedef:
-        return gonder("Dosyayı gönderirken altına <code>/khipu kısa açıklama</code> yaz "
-                      "ya da gönderilmiş bir dosyaya bu komutla yanıt ver.", m)
+        return baglanti_yukle(m, aciklama)
+    aciklama = aciklama_temizle(aciklama)
     fid, ad, boyut = ekli_dosya(hedef)
     if boyut > TG_INDIRME_MAX:
         return gonder(f"Telegram botları 20 MB üstünü indiremiyor. Bunu tarayıcıdan yükle: {ADRES}/#dosya", m)
@@ -306,8 +374,7 @@ def dosya_yukle(m, aciklama):
         with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{yol}", timeout=180) as c:
             return c.read(TG_INDIRME_MAX + 1)
     bayt = yinele(indir)
-    if aciklama and len(aciklama) > A.ACIKLAMA_HARF:
-        aciklama = aciklama[:A.ACIKLAMA_HARF - 1] + "…"
+    aciklama = kisalt(aciklama)
     with A.kilit:
         kim, sutun = kisi(m["from"])
     d = A.dosya_kaydet_bayt(ad, bayt, kim, aciklama, sutun, {"kaynak": "telegram"})
@@ -315,6 +382,41 @@ def dosya_yukle(m, aciklama):
         sutun_ad = A.sutun_adi(A.D["tahtalar"]["dosya"], d["sutun"])
     ek = "" if aciklama else "\n<i>Açıklama yok: Khipu'da açıklamaya çift tıklayıp yaz.</i>"
     gonder(f"✅ Khipu'ya kaydedildi → <b>{e(sutun_ad)}</b>\n{e(aciklama)}\n<code>{e(ad)}</code>{ek}", m)
+
+
+def baglanti_yukle(m, aciklama):
+    """Dosya yoksa: komuttaki ve yanıt verilen mesajdaki bağlantılar gönderenin sütununa (yalnız adres)."""
+    bulunan = baglantilar(m)
+    for ham, _ in bulunan:
+        if ham:
+            aciklama = aciklama.replace(ham, " ")
+    yanit = m.get("reply_to_message")
+    bulunan += [b for b in baglantilar(yanit) if b[1] not in {a for _, a in bulunan}]
+    if not bulunan:
+        return gonder("Dosyayı gönderirken altına <code>/khipu kısa açıklama</code> yaz "
+                      "ya da gönderilmiş bir dosyaya bu komutla yanıt ver.\n"
+                      "Bağlantı için: <code>/khipu https://… kısa açıklama</code>", m)
+    aciklama = kisalt(aciklama_temizle(aciklama))
+    with A.kilit:
+        kim, sutun = kisi(m["from"])
+    kaydedilen, olmayan = [], []
+    for _, adres in bulunan:
+        try:
+            kaydedilen.append(A.baglanti_kaydet(adres, kim, aciklama, sutun, {"kaynak": "telegram"}))
+        except A.Hata as h:
+            olmayan.append(f"⚠️ <code>{e(adres[:80])}</code>: {e(h)}")
+    if not kaydedilen:
+        return gonder("Kaydedilemedi.\n" + "\n".join(olmayan), m)
+    with A.kilit:
+        sutun_ad = A.sutun_adi(A.D["tahtalar"]["dosya"], kaydedilen[0]["sutun"])
+    satirlar = [f"✅ Khipu'ya kaydedildi → <b>{e(sutun_ad)}</b>"]
+    if aciklama:
+        satirlar.append(e(aciklama))
+    satirlar += [f"🔗 <a href=\"{html.escape(d['url'], quote=True)}\">{e(d['ad'])}</a>" for d in kaydedilen]
+    satirlar += olmayan
+    if not aciklama:
+        satirlar.append("<i>Açıklama yok: Khipu'da açıklamaya çift tıklayıp yaz.</i>")
+    gonder("\n".join(satirlar), m)
 
 
 def konu_bagla(m, hangi):
@@ -335,12 +437,18 @@ def konu_bagla(m, hangi):
 def kisi_bagla(m, ad):
     with A.kilit:
         adlar = {A.katla(s["ad"]): s["ad"] for s in A.D["tahtalar"]["dosya"]["sutunlar"]}
+        _, simdiki = kisi(m["from"])
+        simdiki = A.sutun_adi(A.D["tahtalar"]["dosya"], simdiki)
+    secenek = ", ".join(e(x) for x in adlar.values())
+    if not ad:
+        return gonder(f"Şu an dosya ve bağlantıların <b>{e(simdiki)}</b> sütununa gidiyor.\n"
+                      f"Değiştirmek için: <code>/khipu_ben Ad</code> — seçenekler: {secenek}", m)
     if A.katla(ad) not in adlar:
-        return gonder("Kullanım: <code>/khipu_ben Ad</code> — seçenekler: " + ", ".join(adlar.values()), m)
+        return gonder("Kullanım: <code>/khipu_ben Ad</code> — seçenekler: " + secenek, m)
     with ayar_kilit:
         ayar["kisiler"][str(m["from"]["id"])] = adlar[A.katla(ad)]
     ayar_kaydet()
-    gonder(f"Tamam: dosyaların <b>{e(adlar[A.katla(ad)])}</b> sütununa gidecek.", m)
+    gonder(f"Tamam: dosya ve bağlantıların <b>{e(adlar[A.katla(ad)])}</b> sütununa gidecek.", m)
 
 
 def yaklasan(m):
@@ -375,9 +483,9 @@ def baslat(app):
     try:
         BOT_ADI = api("getMe")["username"]
         api("setMyCommands", {"commands": [
-            {"command": "khipu", "description": "Dosyayı Khipu'ya yükle (+ kısa açıklama)"},
+            {"command": "khipu", "description": "Dosya ya da bağlantıyı Khipu'ya kaydet (+ kısa açıklama)"},
             {"command": "khipu_yaklasan", "description": "Önümüzdeki 14 günün tarihleri"},
-            {"command": "khipu_ben", "description": "Dosyalarım hangi sütuna gitsin"},
+            {"command": "khipu_ben", "description": "Dosya ve bağlantılarım hangi sütuna gitsin"},
             {"command": "khipu_burasi", "description": "Khipu mesajları bu konuya gelsin"}]})
     except Exception as h:
         kayit(f"başlangıç: {h}")
