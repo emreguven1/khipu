@@ -1519,8 +1519,9 @@ def main():
     except Exception as h:   # Telegram çökse de tahta çalışsın
         print(f"[telegram] başlatılamadı: {h}", flush=True)
     def kapan(*_):   # docker stop / Ctrl+C: son saniyedeki değişiklik kaybolmasın
-        if kirli.is_set():
-            kaydet()
+        # Her zaman kaydet: arka planda yarım kalmış bir kayıt varsa (kirli bayrağı inmiş ama dosya
+        # henüz yerine konmamış) kaydet() onun bitmesini bekler, sonra son hali yazar.
+        kaydet()
         sys.exit(0)
     for sinyal in ("SIGTERM", "SIGINT", "SIGBREAK"):   # SIGBREAK: Windows'ta Ctrl+Break
         if hasattr(signal, sinyal):
