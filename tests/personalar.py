@@ -14,6 +14,7 @@ Ekran görüntüleri ve sunucu günlüğü --cikti dizinine yazılır (varsayıl
 import argparse
 import atexit
 import datetime
+import http.client
 import json
 import os
 import shutil
@@ -992,6 +993,8 @@ class Dosyaci(Persona):
         s.locator("#geri").click()
         self.kontrol(self.bekle(lambda: self.dosya("görsel.png") is not None), "kalıcı silme geri alınamadı")
 
+        self.baglantilar(s)
+
         # Dosyalar sekmesinde sütun ekle / sil
         self.yanitlar.append(("prompt", "Müşteri"))
         btn = s.locator("button", has_text="+ sütun").first
@@ -1014,6 +1017,89 @@ class Dosyaci(Persona):
                 self.kontrol(self.bildirim(s, "dosya"), "dolu dosya sütunu silinirken anlaşılır mesaj yok")
         self.duzen(s, "dosyalar son")
         self.foto(s, "son")
+
+
+    def baglantilar(self, s):
+        """Bağlantı: Ctrl+V ve tarayıcıdan sürükle-bırak; ↗ güvenli; Arşiv/Çöp ve geri al."""
+        yapistir = """u => { const dt = new DataTransfer(); dt.setData('text/plain', u);
+          (document.activeElement || document.body).dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }"""
+        bul = lambda url: next((d for d in self.dosyalar() if d.get("url") == url), None)
+        s.keyboard.press("Escape")
+        s.locator("body").click(position={"x": 5, "y": 880})
+        url1 = "https://drive.google.com/drive/folders/1DenemeKlasorAbc123"
+        can, ali = self.sunucu.sutun_id("dosya", "Can"), self.sunucu.sutun_id("dosya", "Ali")
+        s.locator("#tahta .dsutun").nth(2).locator(".dliste").hover()
+        s.evaluate(yapistir, url1)
+        if not self.kontrol(self.bekle(lambda: bul(url1)), "Ctrl+V ile bağlantı eklenmedi"):
+            return
+        d = bul(url1)
+        self.kontrol(d["tur"] == "baglanti" and d["ad"] == "Drive klasörü" and d["boyut"] == 0, f"bağlantı kaydı yanlış: {d}")
+        self.kontrol(d["sutun"] == can, "yapıştırılan bağlantı imlecin altındaki sütuna gitmedi")
+        try:
+            s.locator("#tahta .acik-gir").wait_for(timeout=3000)
+            s.keyboard.type("Proje klasörü")
+            s.keyboard.press("Enter")
+            self.kontrol(self.bekle(lambda: bul(url1)["aciklama"] == "Proje klasörü"), "bağlantının açıklaması kaydolmadı")
+        except Exception:
+            self.basarisiz.append("bağlantı yapıştırılınca açıklama kutusu açılmadı")
+        el = s.locator("#tahta .dsutun").nth(2).locator(".dosya", has_text="Proje klasörü")
+        el.wait_for()
+        ac = el.locator("a.ac")
+        self.kontrol(ac.count() == 1 and ac.get_attribute("href") == url1 and ac.get_attribute("target") == "_blank",
+                     "bağlantının ↗ düğmesi yok ya da adresi yanlış")
+        self.kontrol(set((ac.get_attribute("rel") or "").split()) >= {"noopener", "noreferrer"}, "↗ rel noopener noreferrer değil")
+        self.kontrol(el.locator(".indir").count() == 0, "bağlantıda ↓ indir var")
+        self.kontrol("drive.google.com" in el.locator(".dalt").inner_text() and el.locator(".dad").inner_text() == "Drive klasörü",
+                     "bağlantının alt satırı başlık + alan adı değil")
+
+        # tarayıcıdan bağlantı sürükle-bırak (text/uri-list, # satırı yorum)
+        url2 = "https://example.com/rapor/2026"
+        s.evaluate("""u => {
+          const dt = new DataTransfer(); dt.setData('text/uri-list', '# yorum\\r\\n' + u); dt.setData('text/plain', u);
+          const hedef = document.querySelectorAll('#tahta .dsutun')[0];
+          hedef.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true}));
+          hedef.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        }""", url2)
+        self.kontrol(self.bekle(lambda: bul(url2) and bul(url2)["sutun"] == ali), "sürüklenen bağlantı bırakılan sütuna gitmedi")
+        self.kontrol(self.bekle(lambda: bul(url2)["ad"] == "example.com/rapor/2026"), "bağlantı başlığı alan adı + yol değil")
+        try:
+            s.locator("#tahta .acik-gir").wait_for(timeout=3000)
+            s.keyboard.press("Escape")
+        except Exception:
+            self.basarisiz.append("bağlantı bırakılınca açıklama kutusu açılmadı")
+
+        # tehlikeli adres hiçbir yoldan girmez
+        n = len(self.dosyalar())
+        s.locator("body").click(position={"x": 5, "y": 880})
+        s.evaluate(yapistir, "javascript:alert(1)")
+        self.kontrol(self.bildirim(s, "bağlantı değil"), "bağlantı olmayan yapıştırma için mesaj yok")
+        s.evaluate("""() => {
+          const dt = new DataTransfer(); dt.setData('text/uri-list', 'javascript:alert(1)');
+          const hedef = document.querySelectorAll('#tahta .dsutun')[1];
+          hedef.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true}));
+          hedef.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        }""")
+        time.sleep(0.4)
+        self.kontrol(len(self.dosyalar()) == n, "javascript: bağlantısı eklendi")
+        kotu = s.evaluate("() => [...document.querySelectorAll('#tahta a[href]')].map(a => a.getAttribute('href'))"
+                          ".filter(h => !/^(https?:\\/\\/|api\\/dosya\\/)/.test(h))")
+        self.kontrol(not kotu, f"güvensiz href: {kotu}")
+
+        # Arşiv'e sürükle (çipte ↗), ↩ ile geri; × ile Çöp'e, Ctrl+Z ile geri
+        self.surukle(s, el, s.locator("#tahta .k-arsiv"))
+        self.kontrol(self.bekle(lambda: bul(url1)["sutun"] == "arsiv"), "bağlantı Arşiv'e taşınmadı")
+        cip = s.locator("#tahta .k-arsiv .dcip", has_text="Proje klasörü")
+        cip.wait_for()
+        self.kontrol(cip.locator("a.ac").get_attribute("href") == url1 and cip.locator(".indir").count() == 0,
+                     "Arşiv çipinde bağlantı ↗ ile açılmıyor")
+        cip.locator(".geri").click()
+        self.kontrol(self.bekle(lambda: bul(url1)["sutun"] == can), "↩ bağlantıyı eski yerine koymadı")
+        s.locator("#tahta .dosya", has_text="Proje klasörü").locator(".x").click()
+        self.kontrol(self.bekle(lambda: bul(url1)["sutun"] == "cop"), "× bağlantıyı Çöp'e atmadı")
+        s.locator("#tahta .k-cop .dcip", has_text="Proje klasörü").locator("a.ac").wait_for()
+        s.keyboard.press("Control+z")
+        self.kontrol(self.bekle(lambda: bul(url1)["sutun"] == can), "Ctrl+Z çöpe atılan bağlantıyı geri getirmedi")
+        self.duzen(s, "bağlantılar")
 
 
 # ---------------------------------------------------------------- (f) hedef planlayıcı
@@ -1161,6 +1247,7 @@ class Ajan(Persona):
             self.kontrol(kod == 404, f"{yol} -> {kod}")
         kod, metin, _ = sv.api("api/metin")
         self.kontrol("Yedek tamam" in metin and "haftalık özet" in metin.lower(), "/api/metin şerit notunu ya da dosyayı göstermiyor")
+        self.baglanti(sv)
 
         # insan notu tahtaya sürükleyerek sahiplenir
         s = self.sayfa()
@@ -1173,6 +1260,48 @@ class Ajan(Persona):
         self.kontrol(self.bekle(lambda: not any(x["metin"].startswith("Yedek") for x in sv.durum()["serit"])), "şerit notu × ile kalkmadı")
         self.duzen(s, "şerit dolu")
         self.foto(s, "serit")
+
+
+    def baglanti(self, sv):
+        """Bağlantı kaydı API ile: sütun, başlık, denetim, metin, yönlendirme, çöp ve geri al."""
+        bul = lambda did: next((x for x in sv.durum()["tahtalar"]["dosya"]["dosyalar"] if x["id"] == did), None)
+        tablo = "https://docs.google.com/spreadsheets/d/1SahteTabloId/edit#gid=0"
+        kod, j, _ = sv.islem(tip="baglanti_ekle", url=tablo, kim="Ajan", aciklama="Bütçe tablosu")
+        if not self.kontrol(kod == 200 and j.get("id") and j.get("ad") == "Google tablo", f"bağlantı eklenmedi: {kod} {j}"):
+            return
+        d = bul(j["id"])
+        self.kontrol(d and d["tur"] == "baglanti" and d["sutun"] == sv.sutun_id("dosya", "Ajanlar") and d["boyut"] == 0,
+                     f"ajanın bağlantısı Ajanlar'a gitmedi: {d}")
+        kod, j2, _ = sv.islem(tip="baglanti_ekle", url="https://drive.google.com/drive/mobile/folders/1SahteKlasor", kim="Ayşe")
+        self.kontrol(kod == 200 and bul(j2["id"])["sutun"] == sv.sutun_id("dosya", "Ayşe") and j2["ad"] == "Drive klasörü",
+                     f"Ayşe'nin bağlantısı yanlış: {j2}")
+        for kotu in ("javascript:alert(1)", " JaVaScript:alert(1)", "data:text/html,<b>x</b>", "ftp://example.com/a",
+                     "https://example.com/a\nb", "https://example.com/\u202egpj.exe", "https://" + "a" * 2001, "", None, 5,
+                     "/api/dosya/x", "https://"):
+            kod, j3, _ = sv.islem(tip="baglanti_ekle", url=kotu, kim="Ajan")
+            self.kontrol(kod == 400 and j3.get("hata"), f"kötü bağlantı kabul edildi: {str(kotu)[:40]!r} -> {kod} {j3}")
+        kod, j3, _ = sv.islem(tip="baglanti_ekle", url="https://example.com", kim="Ajan", aciklama="a" * 71)
+        self.kontrol(kod == 400 and "70" in j3.get("hata", ""), f"uzun bağlantı açıklaması: {kod} {j3}")
+        kod, metin, _ = sv.api("api/metin")
+        self.kontrol(tablo in metin and "Bütçe tablosu" in metin and f"/api/dosya/{j['id']}" not in metin,
+                     "/api/metin bağlantıyı adresiyle yazmıyor")
+        c = http.client.HTTPConnection("127.0.0.1", sv.port, timeout=5)
+        c.request("GET", f"/api/dosya/{j['id']}")
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.kontrol(r.status == 302 and r.getheader("Location") == tablo, f"bağlantı /api/dosya: {r.status} {r.getheader('Location')}")
+        # Arşiv, Çöp, kalıcı sil: geri al diskte dosya aramaz
+        sv.islem(tip="dosya_tasi", id=j["id"], sutun="arsiv")
+        kod, metin, _ = sv.api("api/metin")
+        self.kontrol("### Arşiv" in metin.split(tablo)[0], "Arşiv'deki bağlantı metinde Arşiv altında değil")
+        sv.islem(tip="dosya_tasi", id=j["id"], sutun="geri")
+        sv.islem(tip="dosya_tasi", id=j["id"], sutun="cop")
+        kod, j3, _ = sv.islem(tip="geri_al")
+        self.kontrol(kod == 200 and bul(j["id"])["sutun"] != "cop", f"çöpe atılan bağlantı geri gelmedi: {kod} {j3}")
+        sv.islem(tip="dosya_sil", id=j["id"])
+        kod, j3, _ = sv.islem(tip="geri_al")
+        self.kontrol(kod == 200 and bul(j["id"]), f"silinen bağlantı geri alınamadı: {kod} {j3}")
 
 
 # ---------------------------------------------------------------- (h) kaos

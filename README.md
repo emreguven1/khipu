@@ -5,7 +5,7 @@ Kart yaz, sürükle, üstünü çiz, ok çek; ajanlar (yapay zekâ araçları) a
 
 - Tek Python dosyası, yalnız standart kitaplık (bağımlılık yok)
 - Durum tek JSON dosyasında; her değişiklik açık tüm ekranlara anında gider (SSE)
-- İsteğe bağlı Telegram botu: tarih bildirimi, 3 gün kala hatırlatma, gruptan dosya yükleme
+- İsteğe bağlı Telegram botu: tarih bildirimi, 3 gün kala hatırlatma, gruptan dosya ve bağlantı kaydetme
 
 ## Sekmeler
 
@@ -13,7 +13,7 @@ Kart yaz, sürükle, üstünü çiz, ok çek; ajanlar (yapay zekâ araçları) a
 |---|---|
 | Kim ne yapıyor | Kişi sütunları + Ortak. Alt kutular: Askıda / Bitti / Vazgeçtik |
 | Ortak hedefler | Hedefler ve Aklımızda. Tarih kartın yazısından okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
-| Dosyalar | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: Arşiv / Çöp (30 gün) |
+| Dosyalar | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: Arşiv / Çöp (30 gün). Bağlantı da konur (ör. Drive klasörü): tarayıcıdan sütuna sürükle ya da `Ctrl+V`; yalnız adres saklanır, `↗` yeni sekmede açar |
 | Karalama | Sonsuz tuval: yapışkan not, şekil, yazı, bağ (ok), kalem, çerçeve |
 
 Kartların oluşturulma, taşınma ve silinme zamanları gizli tutulur, ekranda gösterilmez (deadline ile karışmasın diye).
@@ -74,7 +74,14 @@ curl -X POST http://khipu:3003/api/serit \
 # dosya gönder (gövde dosyanın kendisi)
 curl -X POST "http://khipu:3003/api/dosya?ad=rapor.md&kim=Ajan&aciklama=Haftalık%20özet" \
   --data-binary @rapor.md
+
+# bağlantı kaydet (yalnız http/https; içerik indirilmez). Yanıtta id ve okunur ad döner.
+curl -X POST http://khipu:3003/api/islem \
+  -H 'Content-Type: application/json' \
+  -d '{"tip": "baglanti_ekle", "url": "https://example.com/rapor", "kim": "Ajan", "aciklama": "Haftalık rapor"}'
 ```
+
+`/api/metin` bağlantıları adresiyle yazar; `GET /api/dosya/<id>` bir bağlantıda adrese yönlendirir.
 
 `/api/metin` karalamayı da yazar: çerçeve çerçeve notlar ve şekiller, bağlar `“A” → “B”` biçiminde.
 
@@ -88,6 +95,7 @@ kullanıcısı, yalnız klavye, 390 px telefon (dokunmatik), aynı anda iki kiş
 ile çalışan ajan, kaos (uzun yazı, emoji, HTML, sınırlar, geri al zinciri, sunucu yeniden başlatma) ve karalama
 tuvali (not, şekil, aralarında bağ, taşıyınca bağın peşinden gelmesi, yenileyince yerinde kalması).
 Her biri boş veriyle kendi sunucusunu açar; konsol hatası, düşen istek, kapanan düğme ve kesilen içerik de denetlenir.
+Telegram köprüsü ağa çıkmadan ayrıca denenir: `python tests/telegram_baglanti.py`.
 
 ```sh
 pip install playwright && python -m playwright install chromium
@@ -104,6 +112,7 @@ Grupta bir konunun (topic) içinde bir kez `/khipu_burasi` yazın.
 | Komut | Ne yapar |
 |---|---|
 | `/khipu kısa açıklama` | Dosyanın altına yazılır ya da dosyaya yanıt verilir; dosya Khipu'ya kaydedilir (en çok 20 MB) |
-| `/khipu_ben Ad` | Gönderdiğiniz dosyalar bu sütuna gider |
+| `/khipu bağlantı kısa açıklama` | Dosya yoksa komuttaki ya da yanıt verilen mesajdaki bağlantılar kaydedilir (yalnız adres). "bunu yükle" gibi sözler açıklama sayılmaz |
+| `/khipu_ben Ad` | Gönderdiğiniz dosya ve bağlantılar bu sütuna gider; ad yazmazsanız şu anki sütunu söyler |
 | `/khipu_yaklasan` | Önümüzdeki 14 günün tarihleri |
 | `/khipu_burasi [not\|dosya]` | Bildirimlerin geleceği konu |
