@@ -11,7 +11,7 @@ services:
     ports:
       - "100.x.y.z:3003:3003"          # özel ağ adresi
     volumes:
-      - ./app:/app:ro                 # app.py, khipu_tg.py, index.html
+      - ./app:/app:ro                 # app.py, khipu_tg.py, index.html, karalama.js
       - ./veri:/veri                  # durum + yüklenen dosyalar
       - ./gizli:/gizli:ro             # telegram_token (isteğe bağlı)
     environment:

@@ -103,7 +103,7 @@ const CSS = `
 .tv-kalem,.tv-bag{pointer-events:none}
 .tv-kalem svg,.tv-bag svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible}
 .tv-vur{fill:none;stroke:transparent;stroke-linecap:round;stroke-linejoin:round;pointer-events:stroke;cursor:move}
-.tv-be{position:absolute;transform:translate(-50%,-50%);background:#FAF9F6;padding:1px 5px;font-size:13px;line-height:1.3;
+.tv-be{position:absolute;transform:translate(-50%,-50%);background:#FAF9F6;padding:1px 6px;font-size:14px;line-height:1.3;
   white-space:pre;pointer-events:auto;cursor:move;border-radius:2px}
 .tv-katman .tv-not:hover,.tv-katman .tv-sekil:hover,.tv-katman .tv-yazi:hover{outline:1px solid rgba(200,75,49,.45);outline-offset:1px}
 .tv-duzende .tv-m,.tv-duzende.tv-yazi,.tv-duzende .tv-cb,.tv-duzende .tv-be{visibility:hidden}
@@ -116,7 +116,7 @@ const CSS = `
 .tv-ek-yazi.oto .tv-ed{white-space:pre}
 .tv-ek-cerceve .tv-ed{font-family:var(--mono);font-weight:500;letter-spacing:.06em;text-transform:uppercase;white-space:pre;
   background:#FAF9F6;border-bottom:1px solid #C84B31;min-width:80px}
-.tv-ek-bag .tv-ed{font-size:13px;background:#FAF9F6;border:1px solid #C84B31;border-radius:2px;padding:1px 5px;white-space:pre;min-width:40px;text-align:center}
+.tv-ek-bag .tv-ed{font-size:14px;background:#FAF9F6;border:1px solid #C84B31;border-radius:2px;padding:1px 5px;white-space:pre;min-width:40px;text-align:center}
 .tv-ed:empty::before{content:attr(data-bos);color:#9C998F}
 .tv-ust{position:absolute;inset:0;pointer-events:none}
 .tv-sec{position:absolute;border:1px solid #C84B31;pointer-events:none}
@@ -299,7 +299,9 @@ function icKutu(n) {   // yazının sığacağı iç alan
   if (n.tur === "sekil" && n.sekil === "baklava") return {w: w * 0.52, h: hh * 0.52};
   return {w: Math.max(4, w - 28), h: Math.max(4, hh - 24)};
 }
-function enBuyukYazi(n) { return Math.round(sinirla(Math.min(n.w, n.h) / 5.5, 12, 72)); }
+function enBuyukYazi(n) {   // notta yazı kutuyla büyür; şekilde biraz daha ölçülü
+  return Math.round(n.tur === "not" ? sinirla(Math.min(n.w, n.h) / 6.5, 12, 64) : sinirla(Math.min(n.w, n.h) / 4.5, 12, 48));
+}
 const sigCache = new Map();
 function sigdir(metin, w, hh, enCok) {   // en büyük yazı boyu: notun ve şeklin yazısı kutuya sığsın
   if (!metin) return enCok;
@@ -501,11 +503,16 @@ function puruzsuz(p) {
 
 function dugumleriCiz() {
   const kalan = new Set(dugum.keys());
+  const imzaAl = (n, yol) => (n.tur === "kalem" ? `${n.id}|${n.x}|${n.y}|${n.renk}|${n.n.length}|${n.n[0]}|${n.n[n.n.length - 1]}` : JSON.stringify(n)) +
+    (yol ? JSON.stringify(yol.p) + (secim.has(n.id) ? "s" : "") : "") + "|" + (duzen && duzen.id === n.id ? 1 : 0) + "|" + fontSurum;
+  // yazı boyu ölçümleri DOM'a dokunmadan önce: araya ekleme girerse her ölçüm tüm sayfayı yeniden dizer
+  for (const n of liste) if ((n.tur === "not" || n.tur === "sekil") && n.metin) {
+    const g = dugum.get(n.id);
+    if (!g || g.imza !== imzaAl(n, null)) { const ic = icKutu(n); sigdir(n.metin, ic.w, ic.h, enBuyukYazi(n)); }
+  }
   let i = 0;
   const yerlestir = (n, yol) => {
-    const de = duzen && duzen.id === n.id ? 1 : 0;
-    const imza = (n.tur === "kalem" ? `${n.id}|${n.x}|${n.y}|${n.renk}|${n.n.length}|${n.n[0]}|${n.n[n.n.length - 1]}` : JSON.stringify(n)) +
-      (yol ? JSON.stringify(yol.p) + (secim.has(n.id) ? "s" : "") : "") + "|" + de + "|" + fontSurum;
+    const imza = imzaAl(n, yol);
     let g = dugum.get(n.id);
     if (!g || g.imza !== imza) {
       const el = nesneEl(n, yol);
@@ -943,6 +950,7 @@ function kaydirilmis(o, dx, dy) {
 let itme = null;
 function it(dx, dy) {   // ok tuşları: biriktirip tek istekle
   if (!secim.size) return;
+  yenile();   // aynı karede art arda basılırsa önceki itmeyi görsün
   const ids = tasinacaklar([...secim]);
   if (!itme) itme = {ids: new Set()};
   for (const id of ids) { const o = harita.get(id); const a = o && kaydirilmis(o, dx, dy); if (a) { yerelYaz(id, a); itme.ids.add(id); } }
@@ -1267,13 +1275,15 @@ addEventListener("keydown", e => {
   if (e.key === " ") { if (!bosluk) { bosluk = true; kok.classList.add("k-bosluk"); } }
   else if (ctrl) {
     if (k === "z" && !e.shiftKey) geriAl();
-    else if (k === "c" || k === "x") {
+    else if (k === "c" || k === "x") {   // tuvalde seçim yoksa tarayıcının kendi kopyalaması çalışsın
       const v = kopyaVerisi();
       if (v) { pano = v; hafizaYaz("pano.tuval.pano", JSON.stringify(v).length < 400000 ? v : null); if (k === "x") sil([...secim]); }
+      else ok = false;
     } else if (k === "v") {
       const v = hafiza("pano.tuval.pano", null) || pano;
       const m = v && kutuMerkezi(v);
-      if (m && fare) yapistir(v, Math.round(fare.x - m.x), Math.round(fare.y - m.y)); else yapistir(v, 24, 24);
+      if (!v) ok = false;
+      else if (m && fare) yapistir(v, Math.round(fare.x - m.x), Math.round(fare.y - m.y)); else yapistir(v, 24, 24);
     } else if (k === "d") yapistir(kopyaVerisi(), 24, 24);
     else if (k === "a") { secim = new Set(liste.map(n => n.id)); ciz(); }
     else if (k === "+" || k === "=") yakinlas(gorunum.z * 1.25);
@@ -1321,6 +1331,8 @@ window.Tuval = {
       kok.classList.remove("on");
       tahtaEl.style.display = "";
       document.body.classList.remove("tuval-acik");
+      const geri = document.getElementById("geri");
+      if (geri) geri.title = "Son silineni geri getir";
       if (typeof olcekle === "function") olcekle();
       return;
     }
