@@ -266,19 +266,22 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
 #bildirim.goster{opacity:1}
 
 @media (max-width:980px){
-  header{grid-template-columns:auto 1fr;gap:12px;overflow-x:auto}
-  .telemetri{display:none}
+  header{grid-template-columns:auto 1fr;gap:12px}
+  .telemetri{justify-self:start}
+  #tele,#baglanti:not(.kopuk){display:none}   /* dar ekranda yalnız bağlantı koptuğunda görünür */
   #sekmeler{justify-self:end}
 }
 @media (max-width:760px){
   html,body{overflow:auto}
   header{height:auto;grid-template-columns:1fr;padding:10px 16px}
-  #sekmeler{justify-self:stretch;overflow-x:auto}
+  #sekmeler{justify-self:stretch;flex-wrap:wrap}
+  .sekme{flex:1 1 40%;padding:8px 10px;font-size:12.5px}
   .arac-bar{padding:0 16px}
   #yol{display:none}
   main{position:static;flex-direction:column}
   #sahne{flex:none;overflow-x:auto;overflow-y:hidden}
   aside{width:auto;border-left:none;border-top:1px solid var(--cizgi);min-height:200px}
+  #baglanti.kopuk{position:fixed;top:0;left:0;right:0;z-index:40;padding:6px 16px;background:var(--zemin);border-bottom:1px solid var(--terra)}
   #altbar{position:static}
 }
 @media (hover:none){   /* dokunmatik: üstüne gelme yok, hedefler parmak boyunda */
@@ -399,7 +402,17 @@ function tarihDurum(k) {
 }
 
 /* ---------- çizim ---------- */
-function ozel() { return !!(surukle || ciziyor || duzenle || yaziAcik); }
+function ozel() { return !!(surukle || ciziyor || duzenle || yaziAcik || (basili && Date.now() - basili < 1500)); }
+// tahtadaki bir düğmeye basılıyken yeniden çizme: düğme basma ile bırakma arasında değişirse tıklama kaybolur
+let basili = 0;
+document.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || !e.target.closest("#tahta button, #tahta a, #serit button")) return;
+  basili = Date.now();
+  setTimeout(() => { if (bekleyen && !ozel()) ciz(); }, 1600);
+}, true);
+for (const tur of ["pointerup", "pointercancel"]) document.addEventListener(tur, () => {
+  if (basili) setTimeout(() => { basili = 0; if (bekleyen) ciz(); }, 0);   // tıklama olayından sonra
+}, true);
 function ciz() {
   if (!D) return;
   if (ozel()) { bekleyen = true; return; }
@@ -444,15 +457,23 @@ function ciz() {
   if (geriOdak) geriOdak.focus({preventScroll: true});
 }
 
+/* düğmeler yalnız değiştiğinde yeniden kurulur: canlı güncelleme tam tıklarken gelirse tıklama kaybolmasın */
+function yenile(kap, imza, kur) {
+  if (kap.dataset.imza === imza) return;
+  kap.dataset.imza = imza;
+  kap.replaceChildren(...kur());
+}
+
 function ustCiz() {
   const t = D.tahtalar[aktif];
-  $("#sekmeler").replaceChildren(...SEKMELER.filter(([k]) => D.tahtalar[k]).map(([k, ad]) => {
-    const sira = SEKMELER.filter(([x]) => D.tahtalar[x]).findIndex(([x]) => x === k) + 1;
-    const b = el("button", {class: "sekme" + (k === aktif ? " on" : ""), title: `Kısayol: ${sira}`, onclick: () => sekmeSec(k)},
-      el("span", {class: "tus", text: String(sira)}), document.createTextNode(ad));
+  const sekmeler = SEKMELER.filter(([k]) => D.tahtalar[k]).map(([k, ad], i) => {
     // rozet: tarihi geçmiş ya da yaklaşan açık kart sayısı
     const acik = (D.tahtalar[k].kartlar || []).filter(x => !["bitti", "vazgectik"].includes(x.sutun) && !x.cizili);
-    const gecti = acik.filter(x => tarihDurum(x) === "gecti").length, yakin = acik.filter(x => tarihDurum(x) === "yakin").length;
+    return {k, ad, sira: i + 1, gecti: acik.filter(x => tarihDurum(x) === "gecti").length, yakin: acik.filter(x => tarihDurum(x) === "yakin").length};
+  });
+  yenile($("#sekmeler"), JSON.stringify([aktif, sekmeler]), () => sekmeler.map(({k, ad, sira, gecti, yakin}) => {
+    const b = el("button", {class: "sekme" + (k === aktif ? " on" : ""), title: `Kısayol: ${sira}`, onclick: () => sekmeSec(k)},
+      el("span", {class: "tus", text: String(sira)}), document.createTextNode(ad));
     if (gecti + yakin) b.append(el("span", {class: "rozet" + (gecti ? " kritik" : ""), text: String(gecti + yakin),
       title: `${gecti} tarihi geçmiş, ${yakin} yaklaşan`}));
     return b;
@@ -468,10 +489,10 @@ function ustCiz() {
   $("#geri").disabled = !D.cop_sayisi;
   if (t.dosyali) return;
   if (!t.kartli && mod === "kart") mod = "kalem";
-  $("#araclar").replaceChildren(...ARACLAR.filter(([k]) => k !== "kart" || t.kartli).map(([k, ad, tus]) =>
+  yenile($("#araclar"), [mod, t.kartli].join(), () => ARACLAR.filter(([k]) => k !== "kart" || t.kartli).map(([k, ad, tus]) =>
     el("button", {class: "arac" + (k === mod ? " on" : ""), title: `Kısayol: ${tus}`, onclick: () => { mod = k; ciz(); }},
       document.createTextNode(ad), el("span", {class: "tus", text: tus}))));
-  $("#boyalar").replaceChildren(...Object.entries(CIZIM_RENK).map(([k, v]) =>
+  yenile($("#boyalar"), renk, () => Object.entries(CIZIM_RENK).map(([k, v]) =>
     el("button", {class: "boya" + (k === renk ? " on" : ""), style: `background:${v}`, title: k,
       onclick: () => { renk = k; hafizaYaz("pano.renk", k); if (mod === "kart" || mod === "silgi") mod = "kalem"; ciz(); }})));
   $("#geri").disabled = !D.cop_sayisi;
@@ -881,7 +902,12 @@ function kartDuzenle(kart) {
   const kapat = kaydet => {
     if (bitti) return; bitti = true; duzenle = false;
     const v = inp.value.trim();
-    if (kaydet && v && v !== eski) gonder({tip: "kart_duzenle", tahta: aktif, id: k.id, metin: v});
+    if (kaydet && v && v !== eski) gonder({tip: "kart_duzenle", tahta: aktif, id: k.id, metin: v}).then(ok => {
+      if (ok || D.tahtalar[aktif].kartlar.some(x => x.id === k.id)) return;
+      // kartı bu arada başkası silmiş: yazılan, sütunun not kutusuna konur
+      const kutu = tahtaEl.querySelector(`.ekle[data-sutun="${k.sutun}"]`);
+      if (kutu && !kutu.disabled && !kutu.value) { kutu.value = v; kutu.focus(); bildir("Kartı başkası silmiş. Yazdığın not kutusunda: Enter ile yeniden ekle."); }
+    });
     ciz();
   };
   kutu.addEventListener("keydown", e => { if (e.key === "Enter") kapat(true); if (e.key === "Escape") kapat(false); });
@@ -1047,8 +1073,12 @@ function seciliTus(e) {
     if (e.key === " ") { e.preventDefault(); gonder({tip: "kart_ciz", tahta: aktif, id}); return true; }
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      const komsu = kart.nextElementSibling && kart.nextElementSibling.matches(".kart") ? kart.nextElementSibling : kart.previousElementSibling;
-      gonder({tip: "kart_sil", tahta: aktif, id}).then(ok => { if (ok && komsu && komsu.isConnected) komsu.focus(); });
+      const komsu = [kart.nextElementSibling, kart.previousElementSibling].find(x => x && x.matches(".kart"));
+      const kid = komsu && komsu.dataset.id;
+      gonder({tip: "kart_sil", tahta: aktif, id}).then(ok => {
+        const yeni = ok && kid && tahtaEl.querySelector(`.kart[data-id="${kid}"]`);
+        if (yeni) yeni.focus({preventScroll: true});
+      });
       return true;
     }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -1095,8 +1125,8 @@ function seciliTus(e) {
 function baglan() {
   const b = $("#baglanti");
   const kaynak = new EventSource("api/akis");
-  kaynak.onopen = () => { b.className = "canli"; b.lastChild.textContent = "Sync: canlı"; telemetri(); };
-  kaynak.onerror = () => { b.className = "kopuk"; b.lastChild.textContent = "Sync: kopuk, yeniden deneniyor"; telemetri(); };
+  kaynak.onopen = () => { b.className = "canli"; b.lastChild.textContent = "Bağlantı: canlı"; telemetri(); };
+  kaynak.onerror = () => { b.className = "kopuk"; b.lastChild.textContent = "Bağlantı koptu, yeniden deneniyor"; telemetri(); };
   kaynak.onmessage = m => { D = JSON.parse(m.data); if (!D.tahtalar[aktif]) aktif = "gorev"; if (mod === "kart" && !D.tahtalar[aktif].kartli) mod = "kalem"; ciz(); };
 }
 olcekle();
