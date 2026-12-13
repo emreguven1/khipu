@@ -465,26 +465,51 @@ class IlkKez(Persona):
         s.locator("#tahta .baslik .ad", has_text="Ali").dblclick()
         self.kontrol(self.bekle(lambda: any(x["ad"] == "Ali Veli" for x in self.sunucu.durum()["tahtalar"]["gorev"]["sutunlar"])), "sütun adı değişmedi")
 
-        # karalama: kalem, ok, yazı (yalnız hata var mı diye)
+        # eski çizim araçları (Kalem, Ok, Yazı, Silgi) kartlı sekmelerde fareyle çalışmaya devam ediyor
         s.keyboard.press("Escape")   # başlığa tıklamak yazma kutusunu açar; önce çık
-        s.keyboard.press("4")
-        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 1, "Esc + 4 Karalama'yı açmadı")
+        cizim = lambda: self.sunucu.durum()["tahtalar"]["gorev"]["cizimler"]
         tb = s.locator("#tahta").bounding_box()
         for arac in ("Kalem", "Ok"):
             s.locator("#araclar .arac", has_text=arac).click()
-            s.mouse.move(tb["x"] + 200, tb["y"] + 200)
+            self.kontrol(s.locator("#araclar .arac.on", has_text=arac).count() == 1, f"{arac} düğmesi seçilmedi")
+            s.mouse.move(tb["x"] + 300, tb["y"] + 150)
             s.mouse.down()
-            s.mouse.move(tb["x"] + 400, tb["y"] + 260, steps=8)
+            s.mouse.move(tb["x"] + 500, tb["y"] + 210, steps=8)
             s.mouse.up()
         s.locator("#araclar .arac", has_text="Yazı").click()
-        s.mouse.click(tb["x"] + 300, tb["y"] + 400)
+        s.mouse.click(tb["x"] + 600, tb["y"] + 300)
         s.keyboard.type("not")
         s.keyboard.press("Enter")
-        self.kontrol(self.bekle(lambda: len(self.sunucu.durum()["tahtalar"]["karalama"]["cizimler"]) == 3), "karalama çizimleri kaydolmadı")
-        self.foto(s, "04-karalama")
+        self.kontrol(self.bekle(lambda: len(cizim()) == 3), "kartlı sekmede kalem, ok ve yazı kaydolmadı")
+        s.locator("#araclar .arac", has_text="Silgi").click()
+        s.mouse.move(tb["x"] + 400, tb["y"] + 120)   # kalem çizgisinin üstünden geç
+        s.mouse.down()
+        s.mouse.move(tb["x"] + 400, tb["y"] + 240, steps=12)
+        s.mouse.up()
+        self.kontrol(self.bekle(lambda: len(cizim()) < 3), "Silgi çizgiyi silmedi")
+        self.foto(s, "04-cizim")
+
+        # karalama: kendi araç çubuğu olan sonsuz tuval; eski araçlar orada gizli
+        s.locator("#araclar .arac", has_text="Kart").click()
+        s.keyboard.press("4")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 1, "Esc + 4 Karalama'yı açmadı")
+        self.kontrol(s.locator("#tuval.on").count() == 1, "Karalama'da tuval açılmadı")
+        self.kontrol(not s.locator("#cizim-araclari").is_visible(), "Karalama'da eski çizim araçları da görünüyor")
+        s.locator(".tv-arac .tv-d[title^='Yapışkan not']").click()
+        kb = self.kutu(s.locator("#tuval"))
+        s.mouse.click(kb["x"] + kb["width"] / 2, kb["y"] + kb["height"] / 2)
+        s.locator(".tv-ed").wait_for()
+        s.keyboard.type("İlk not")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: any(n["metin"] == "İlk not" for n in self.sunucu.durum()["tahtalar"]["karalama"]["nesneler"])),
+                     "karalamada yapışkan not kaydolmadı")
+        self.foto(s, "05-karalama")
+        s.keyboard.press("1")
+        self.kontrol(s.locator("#cizim-araclari").is_visible(), "Karalama'dan dönünce eski çizim araçları görünmüyor")
+        self.kontrol(s.locator("#araclar .arac.on", has_text="Kart").count() == 1, "Karalama'ya gidip gelince seçili araç değişti")
         s.keyboard.press("1")
         self.duzen(s, "son hal")
-        self.foto(s, "05-son")
+        self.foto(s, "06-son")
 
 
 # ---------------------------------------------------------------- (b) yalnız klavye
@@ -563,13 +588,38 @@ class Klavye(Persona):
         s.keyboard.press("Control+z")
         self.kontrol(self.bekle(lambda: k() is not None), "Ctrl+Z kartı geri getirmedi")
 
-        # karalama araç kısayolları
-        s.keyboard.press("4")
-        for tus, arac in (("l", "Kalem"), ("o", "Ok"), ("y", "Yazı"), ("s", "Silgi")):
+        # kartlı sekmede eski çizim araçları: K L O Y S
+        eski = lambda: s.locator("#araclar .arac.on").text_content()
+        for tus, arac in (("l", "Kalem"), ("o", "Ok"), ("y", "Yazı"), ("s", "Silgi"), ("k", "Kart")):
             s.keyboard.press(tus)
-            self.kontrol(s.locator("#araclar .arac.on", has_text=arac).count() == 1, f"{tus.upper()} {arac} aracını seçmedi")
+            self.kontrol(arac in eski(), f"{tus.upper()} {arac} aracını seçmedi (kartlı sekme)")
+        # karalama tuvalinin kendi araçları: V H N R Y O L S F
+        tuval = lambda: s.locator(".tv-arac .tv-d.on").get_attribute("title") or ""
+        s.keyboard.press("4")
+        for tus, arac in (("l", "Kalem"), ("o", "Bağ"), ("y", "Yazı"), ("s", "Silgi"), ("n", "Yapışkan not"),
+                          ("r", "Şekil"), ("f", "Çerçeve"), ("h", "El"), ("v", "Seç")):
+            s.keyboard.press(tus)
+            self.kontrol(self.bekle(lambda: tuval().startswith(arac), 2), f"{tus.upper()} {arac} aracını seçmedi (karalama)")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 1, "karalama kısayolu sekmeyi değiştirdi")
+        # kısayollar sekmeler arasında sızmıyor
         s.keyboard.press("1")
-        s.keyboard.press("k")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Kim ne yapıyor").count() == 1, "karalamada 1 tuşu sekme değiştirmedi")
+        self.kontrol("Kart" in eski(), "karalama tuşları kartlı sekmenin aracını değiştirdi")
+        for tus in ("f", "h", "v"):   # yalnız karalamada anlamlı
+            s.keyboard.press(tus)
+        self.kontrol("Kart" in eski(), "F/H/V kartlı sekmede aracı değiştirdi")
+        s.keyboard.press("4")
+        self.kontrol(self.bekle(lambda: tuval().startswith("Seç"), 2), "kartlı sekmede basılan tuşlar karalamanın aracını değiştirdi")
+        s.keyboard.press("1")
+        # yazarken kısayol çalışmaz
+        s.keyboard.press("n")
+        s.keyboard.type("klosyfr24")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Kim ne yapıyor").count() == 1 and "Kart" in eski(),
+                     "yazı kutusuna yazarken kısayol çalıştı")
+        self.kontrol(s.evaluate("() => document.activeElement.value") == "klosyfr24", "yazı kutusuna yazılan eksik")
+        s.keyboard.press("Control+a")
+        s.keyboard.press("Delete")
+        s.keyboard.press("Escape")
         # dosyalar: Tab ile açıklamaya ulaşılıp Enter ile düzenlenebiliyor mu
         self.sunucu.api("api/dosya?ad=not.txt&kim=Ali", ham=b"merhaba", basliklar={"Content-Type": "application/octet-stream"})
         s.keyboard.press("3")
@@ -1278,7 +1328,112 @@ class Kaos(Persona):
         self.foto(s, "06-son")
 
 
-PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos]
+# ---------------------------------------------------------------- (i) karalama tuvali
+
+class Karalama(Persona):
+    ad = "karalama"
+    baslik = "Karalama: sonsuz tuvalde not, şekil, bağ, taşıma, yenileme"
+
+    def nesneler(self):
+        return self.sunucu.durum()["tahtalar"]["karalama"]["nesneler"]
+
+    def nesne(self, tur, metin=None):
+        return next((n for n in self.nesneler() if n["tur"] == tur and (metin is None or n.get("metin") == metin)), None)
+
+    def arac(self, s, ad):
+        s.locator(f".tv-arac .tv-d[title^='{ad}']").click()
+        self.kontrol(self.bekle(lambda: self.secili_arac(s).startswith(ad), 2), f"{ad} aracı seçilmedi")
+
+    def secili_arac(self, s):
+        return s.locator(".tv-arac .tv-d.on").get_attribute("title") or ""
+
+    def merkez(self, s, nid):
+        k = self.kutu(s.locator(f"#tuval .tv-n[data-nid='{nid}']"))
+        return k["x"] + k["width"] / 2, k["y"] + k["height"] / 2
+
+    def senaryo(self):
+        s = self.sayfa()
+        s.locator("#sekmeler .sekme", has_text="Karalama").click()
+        if not self.kontrol(s.locator("#tuval.on").count() == 1, "Karalama sekmesinde tuval açılmadı"):
+            return
+        kb = self.kutu(s.locator("#tuval"))
+        cx, cy = kb["x"] + kb["width"] / 2, kb["y"] + kb["height"] / 2
+
+        # yapışkan not: araç, tıkla, yaz; yazarken kısayol tuşları da yazıya gider
+        self.arac(s, "Yapışkan not")
+        s.mouse.click(cx - 260, cy)
+        s.locator(".tv-ed").wait_for()
+        s.keyboard.type("Fikir 1los")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 1, "not yazarken 1 tuşu sekme değiştirdi")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: self.nesne("not", "Fikir 1los")), "yapışkan not kaydolmadı (ya da yazı eksik)")
+        self.kontrol(self.bekle(lambda: self.secili_arac(s).startswith("Seç"), 2), "not yazarken araç değişti")
+
+        # şekil: sürükleyerek çiz, adını yaz
+        self.arac(s, "Şekil")
+        s.mouse.move(cx + 120, cy - 60)
+        s.mouse.down()
+        s.mouse.move(cx + 300, cy + 60, steps=8)
+        s.mouse.up()
+        s.locator(".tv-ed").wait_for()
+        s.keyboard.type("Sonuç")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: self.nesne("sekil", "Sonuç")), "şekil kaydolmadı")
+        if not self.bekle(lambda: self.nesne("not") and self.nesne("sekil")):
+            return
+        nid, sid = self.nesne("not")["id"], self.nesne("sekil")["id"]
+
+        # bağ: notun ortasından şeklin ortasına
+        self.arac(s, "Bağ")
+        ax, ay = self.merkez(s, nid)
+        bx, by = self.merkez(s, sid)
+        s.mouse.move(ax, ay)
+        s.mouse.down()
+        s.mouse.move(bx, by, steps=12)
+        s.mouse.up()
+        bag = lambda: self.nesne("bag")
+        self.kontrol(self.bekle(lambda: bag() and bag()["a"].get("id") == nid and bag()["b"].get("id") == sid),
+                     f"bağ iki nesneye bağlanmadı: {bag()}")
+        if not bag():
+            return
+        gid = bag()["id"]
+        once = self.kutu(s.locator(f"#tuval .tv-n[data-nid='{gid}']"))
+        self.foto(s, "01-baglandi")
+
+        # şekli taşı: bağ peşinden gelir
+        self.arac(s, "Seç")
+        y0 = self.nesne("sekil")["y"]
+        s.mouse.move(bx, by)
+        s.mouse.down()
+        s.mouse.move(bx + 40, by + 220, steps=12)
+        s.mouse.up()
+        self.kontrol(self.bekle(lambda: self.nesne("sekil")["y"] > y0 + 100), "şekil taşınmadı")
+        sonra = lambda: self.kutu(s.locator(f"#tuval .tv-n[data-nid='{gid}']"))
+        self.kontrol(self.bekle(lambda: sonra()["height"] > once["height"] + 100), "şekil taşınınca bağ peşinden gelmedi")
+        sk = self.kutu(s.locator(f"#tuval .tv-n[data-nid='{sid}']"))
+        b = sonra()
+        self.kontrol(b["y"] + b["height"] >= sk["y"] - 30, "bağın ucu şekle varmıyor")
+        self.kontrol(bag()["b"].get("id") == sid, "taşımadan sonra bağ şekilden koptu")
+        self.foto(s, "02-tasindi")
+
+        # sayfayı yenile: her şey yerinde
+        s.reload(wait_until="domcontentloaded")
+        s.wait_for_selector("#baglanti.canli", state="attached")
+        if s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 0:
+            s.locator("#sekmeler .sekme", has_text="Karalama").click()
+        for i, ne in ((nid, "not"), (sid, "şekil"), (gid, "bağ")):
+            self.kontrol(self.bekle(lambda: s.locator(f"#tuval .tv-n[data-nid='{i}']").count() == 1), f"yenileyince {ne} ekranda yok")
+        self.kontrol(s.locator("#tuval .tv-n", has_text="Fikir 1los").count() == 1, "yenileyince notun yazısı yok")
+        self.kontrol(len(self.nesneler()) == 3, f"tuvalde 3 nesne beklenirken {len(self.nesneler())} var")
+        self.foto(s, "03-yenilendi")
+
+        # öbür sekmeye geç: tuval kapanır, eski araçlar geri gelir
+        s.keyboard.press("1")
+        self.kontrol(s.locator("#tuval.on").count() == 0, "kartlı sekmeye geçince tuval kapanmadı")
+        self.kontrol(s.locator("#cizim-araclari").is_visible(), "kartlı sekmede eski çizim araçları görünmüyor")
+
+
+PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos, Karalama]
 
 
 @atexit.register

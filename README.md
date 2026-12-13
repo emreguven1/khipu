@@ -83,9 +83,10 @@ Ajan notları tahtaya yazılmaz; bir insan notu tahtaya sürükleyerek sahipleni
 
 ## Test (sentetik kullanıcılar)
 
-`tests/personalar.py` sekiz sentetik kullanıcıyı gerçek arayüzde Playwright ile çalıştırır: ilk kez gelen fare
+`tests/personalar.py` dokuz sentetik kullanıcıyı gerçek arayüzde Playwright ile çalıştırır: ilk kez gelen fare
 kullanıcısı, yalnız klavye, 390 px telefon (dokunmatik), aynı anda iki kişi, dosyacı, tarihli hedef yazan, API
-ile çalışan ajan ve kaos (uzun yazı, emoji, HTML, sınırlar, geri al zinciri, sunucu yeniden başlatma).
+ile çalışan ajan, kaos (uzun yazı, emoji, HTML, sınırlar, geri al zinciri, sunucu yeniden başlatma) ve karalama
+tuvali (not, şekil, aralarında bağ, taşıyınca bağın peşinden gelmesi, yenileyince yerinde kalması).
 Her biri boş veriyle kendi sunucusunu açar; konsol hatası, düşen istek, kapanan düğme ve kesilen içerik de denetlenir.
 
 ```sh
