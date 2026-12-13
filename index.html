@@ -186,8 +186,10 @@ main{position:absolute;top:110px;left:0;right:0;bottom:28px;display:flex}
 .dcip button:hover,.dcip a:hover{color:var(--yazi)}
 .dcip .x:hover{color:var(--terra)}
 .kbos{color:var(--soluk2);font-family:var(--mono);font-size:11px;letter-spacing:.04em;padding:6px 2px}
-.dosya .indir{flex:none;border:1px solid var(--cizgi-koyu);border-radius:2px;padding:0 6px;color:var(--yazi);text-decoration:none;font-size:12px}
-.dosya .indir:hover{background:var(--yazi);color:var(--zemin)}
+.dosya .indir,.dosya .ac{flex:none;border:1px solid var(--cizgi-koyu);border-radius:2px;padding:0 6px;color:var(--yazi);text-decoration:none;font-size:12px}
+.dosya .indir:hover,.dosya .ac:hover{background:var(--yazi);color:var(--zemin)}
+.dad.bag{flex:0 0 auto;max-width:70%}
+.dhost{flex:1 1 0;min-width:3ch;text-align:right;overflow:hidden;text-overflow:ellipsis}   /* daralınca önce alan adı kısalır */
 .dsutun{flex:1;min-width:0;display:flex;flex-direction:column;padding:0 12px;border-right:1px solid var(--cizgi)}
 .dsutun:last-child{border-right:none}
 .dsutun.hedef{background:rgba(201,151,43,.07);outline:1px dashed var(--altin);outline-offset:-1px}
@@ -329,6 +331,7 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
         <dt>Kart</dt><dd><b>tıkla</b> üstünü çiz · <b>çift tık</b> düzenle · <b>sağ tık</b> renk · <b>sürükle</b> taşı</dd>
         <dt>Tarih</dt><dd>yazının içine: <b>19 ocak</b>, <b>12-17 aralık</b>, <b>ocak sonu</b>, <b>ocakta</b>, <b>19.01</b></dd>
         <dt>Dosya</dt><dd>sütuna <b>sürükle</b> ya da <b>+ yükle</b> · açıklamaya <b>çift tık</b> · <b>↓</b> indir · <b>Arşiv</b>/<b>Çöp</b>'e sürükle</dd>
+        <dt>Bağlantı</dt><dd>Dosyalar'da sütuna <b>sürükle</b> ya da <b>Ctrl+V</b> · <b>↗</b> aç</dd>
         <dt>Ok</dt><dd><b>gövde</b> taşı · <b>uç</b> yön ve boy · <b>Delete</b> sil</dd>
         <dt>Sütun</dt><dd>başlığa <b>çift tık</b> ad · <b>×</b> boş sütunu kaldır · <b>+ Sütun</b> yukarıda</dd>
         <dt>Tuş</dt><dd><b>1–4</b> sekme · <b>K L O Y S</b> araç · <b>N</b> yeni not · <b>Esc</b> karta dön</dd>
@@ -440,11 +443,6 @@ function ciz() {
     tahtaEl.append(cizimKatmani(t));
   }
   seritCiz();
-  if (acilacak) {
-    const d = tahtaEl.querySelector(`.dosya[data-did="${acilacak}"]`);
-    acilacak = null;
-    if (d) aciklamaDuzenle(d);
-  }
 
   if (kaydirma.size) tahtaEl.querySelectorAll(".liste,.dliste,.dcipler").forEach(l => { const v = kaydirma.get(kaydirAnahtar(l)); if (v) l.scrollTop = v; });
   sahne.scrollLeft = sahneX;
@@ -458,6 +456,13 @@ function ciz() {
   const geriOdak = secKart ? tahtaEl.querySelector(`.kart[data-id="${secKart.dataset.id}"]`)
     : secDosya ? tahtaEl.querySelector(`.dosya[data-did="${secDosya.dataset.did}"]`) : null;
   if (geriOdak) geriOdak.focus({preventScroll: true});
+  // en sonda: yukarıdaki odak geri yükleme yeni açılan açıklama kutusunu kapatmasın
+  if (acilacak) {
+    const d = tahtaEl.querySelector(`.dosya[data-did="${acilacak}"]`);
+    // kayıt henüz bu ekrana gelmediyse bir sonraki çizimde açılsın
+    if (d || !D.tahtalar.dosya || D.tahtalar.dosya.dosyalar.some(x => x.id === acilacak)) acilacak = null;
+    if (d) aciklamaDuzenle(d);
+  }
 }
 
 /* düğmeler yalnız değiştiğinde yeniden kurulur: canlı güncelleme tam tıklarken gelirse tıklama kaybolmasın */
@@ -621,7 +626,7 @@ function dosyaCiz(t) {
       const ad = prompt("Sütun adı", s.ad);
       if (ad && ad.trim() && ad.trim() !== s.ad) gonder({tip: "sutun_adi", tahta: aktif, id: s.id, ad: ad.trim()});
     });
-    const liste = el("div", {class: "dliste"}, ...(ds.length ? ds.map(dosyaEl) : [el("div", {class: "dbos", text: "Dosyayı buraya sürükle"})]));
+    const liste = el("div", {class: "dliste"}, ...(ds.length ? ds.map(dosyaEl) : [el("div", {class: "dbos", text: "Dosya ya da bağlantıyı buraya sürükle"})]));
     sira.append(el("div", {class: "dsutun", "data-sutun": s.id}, baslik, liste));
   }
   const kutular = el("div", {class: "dkutular"}, ...[["arsiv", "Arşiv", "saklanır · sürükleyip geri koy"],
@@ -636,10 +641,24 @@ function dosyaCiz(t) {
   tahtaEl.append(kap);
 }
 
+/* bağlantı (Drive klasörü vb.): yalnız http/https adres bir href'e girer */
+function guvenliUrl(u) {
+  if (typeof u !== "string" || !u || u.length > 2000 || /[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/.test(u)) return null;
+  try { const x = new URL(u); return (x.protocol === "http:" || x.protocol === "https:") && x.hostname ? x.href : null; } catch (e) { return null; }
+}
+function baglantiMi(d) { return d.tur === "baglanti"; }
+function hostAdi(u) { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } }
+function acDugme(d, baslik) {
+  const href = guvenliUrl(d.url);
+  return href ? el("a", {class: "ac", href, target: "_blank", rel: "noopener noreferrer", draggable: "false", text: "↗", title: baslik + ": " + hostAdi(href)}) : null;
+}
+
 function dosyaCip(d, kutu) {
+  const bag = baglantiMi(d);
   return el("div", {class: "dcip", "data-did": d.id, title: `${d.ad} · ${d.kim || ""} · ${zamanTam(d.zaman)}`},
     el("span", {class: "ca", text: d.aciklama || d.ad}), el("span", {class: "cz", text: zamanTam(d.zaman).slice(0, 5)}),
-    el("a", {class: "indir", href: `api/dosya/${d.id}?indir=1`, download: d.ad, text: "↓", title: "İndir"}),
+    bag ? acDugme(d, "Bağlantıyı aç")
+      : el("a", {class: "indir", href: `api/dosya/${d.id}?indir=1`, download: d.ad, draggable: "false", text: "↓", title: "İndir"}),
     el("button", {class: "geri", text: "↩", title: "Eski yerine koy"}),
     el("button", {class: "x", text: "×", title: kutu === "cop" ? "Kalıcı sil" : "Çöpe at"}));
 }
@@ -650,13 +669,24 @@ function dosyaEl(d) {
     el("div", {class: "dust"},
       el("span", {class: "acik" + (d.aciklama ? "" : " yok"), text: d.aciklama || "ne olduğunu yaz…", title: "Çift tıkla: açıklamayı değiştir"}),
       el("span", {class: "dzaman", text: zamanTam(d.zaman), title: "Yüklenme zamanı"})),
-    el("div", {class: "dalt"},
-      el("a", {class: "dad", href: "api/dosya/" + d.id, target: "_blank", rel: "noopener", text: d.ad, title: d.ad}),
+    baglantiMi(d) ? baglantiAlt(d) : el("div", {class: "dalt"},
+      el("a", {class: "dad", href: "api/dosya/" + d.id, target: "_blank", rel: "noopener", draggable: "false", text: d.ad, title: d.ad}),
       el("span", {text: boyutYazi(d.boyut)}),
-      el("a", {class: "indir", href: `api/dosya/${d.id}?indir=1`, download: d.ad, text: "↓", title: "Bilgisayara indir"}),
+      el("a", {class: "indir", href: `api/dosya/${d.id}?indir=1`, download: d.ad, draggable: "false", text: "↓", title: "Bilgisayara indir"}),
       d.kaynak === "telegram" ? el("span", {class: "dtg", text: "TG", title: "Telegram'dan geldi"}) : null,
       d.kim && d.kim !== sutunAd ? el("span", {class: "dkim", text: "· " + d.kim}) : null),
     el("button", {class: "x", text: "×", title: "Çöpe at (30 gün durur)"}));
+}
+
+function baglantiAlt(d) {
+  const sutunAd = (D.tahtalar.dosya.sutunlar.find(s => s.id === d.sutun) || {}).ad || "", href = guvenliUrl(d.url);
+  return el("div", {class: "dalt"},
+    href ? el("a", {class: "dad bag", href, target: "_blank", rel: "noopener noreferrer", draggable: "false", text: d.ad, title: href})
+      : el("span", {class: "dad bag", text: d.ad}),
+    el("span", {class: "dhost", text: href ? hostAdi(href) : "bozuk bağlantı", title: "Bağlantı: içerik Khipu'da değil"}),
+    acDugme(d, "Yeni sekmede aç"),
+    d.kaynak === "telegram" ? el("span", {class: "dtg", text: "TG", title: "Telegram'dan geldi"}) : null,
+    d.kim && d.kim !== sutunAd ? el("span", {class: "dkim", text: "· " + d.kim}) : null);
 }
 
 function aciklamaDuzenle(dEl) {
@@ -697,8 +727,48 @@ async function yukle(f, sid, acikla) {
   } catch (e) { bildir("Sunucuya ulaşılamadı"); }
 }
 
-// işletim sisteminden dosya sürükle-bırak
-function dosyaSurukleniyor(e) { return e.dataTransfer && [...e.dataTransfer.types].includes("Files"); }
+async function baglantiEkle(url, sid, acikla) {
+  const href = guvenliUrl(url);
+  if (!href) return bildir("Yalnız http:// ya da https:// bağlantı eklenir");
+  const sutun = D.tahtalar.dosya.sutunlar.find(s => s.id === sid);
+  const j = await gonder({tip: "baglanti_ekle", url: href, sutun: sid, kim: sutun ? sutun.ad : "?"});
+  if (!j) return;
+  bildir("Bağlantı eklendi: " + (j.ad || hostAdi(href)));
+  if (acikla) { acilacak = j.id; if (!ozel()) ciz(); }
+}
+// sürüklenen ya da yapıştırılan yazıdaki bağlantılar (text/uri-list: # ile başlayan satır yorumdur)
+function baglantilarBul(yazi) {
+  return [...new Set((String(yazi || "").match(/https?:\/\/[^\s<>"]+/gi) || []).map(u => u.replace(/[.,;:!?)\]}»”’'"]+$/, "")))];
+}
+function baglantiSurukleniyor(e) {
+  const tur = e.dataTransfer ? [...e.dataTransfer.types] : [];
+  return !tur.includes("Files") && tur.includes("text/uri-list");
+}
+// Ctrl+V: imlecin altındaki (ya da en son üstünden geçilen) sütuna; yoksa Ortak
+let sonSutun = null;
+document.addEventListener("pointerover", e => {
+  const s = e.target.closest && e.target.closest("#tahta .dsutun");
+  if (s) sonSutun = s.dataset.sutun;
+});
+function yapistirSutunu() {
+  const t = D.tahtalar.dosya;
+  if (t.sutunlar.some(s => s.id === sonSutun)) return sonSutun;
+  const ortak = t.sutunlar.find(s => s.ad.toLocaleLowerCase("tr") === "ortak") || t.sutunlar[t.sutunlar.length - 1];
+  return ortak && ortak.id;
+}
+document.addEventListener("paste", e => {
+  if (!D || aktif !== "dosya" || !D.tahtalar.dosya || duzenle) return;
+  if (e.target.closest && e.target.closest("input,textarea,select,[contenteditable]")) return;
+  const yazi = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+  const urller = baglantilarBul(yazi);
+  if (!urller.length) { if (yazi.trim()) bildir("Yapıştırılan şey bağlantı değil (http:// ya da https:// ile başlamalı)"); return; }
+  e.preventDefault();
+  const sid = yapistirSutunu(); if (!sid) return;
+  urller.forEach(u => baglantiEkle(u, sid, urller.length === 1));
+});
+
+// işletim sisteminden dosya, tarayıcıdan bağlantı sürükle-bırak
+function dosyaSurukleniyor(e) { return e.dataTransfer && ([...e.dataTransfer.types].includes("Files") || baglantiSurukleniyor(e)); }
 document.addEventListener("dragover", e => {
   if (!dosyaSurukleniyor(e)) return;
   e.preventDefault();
@@ -714,6 +784,12 @@ document.addEventListener("drop", e => {
   tahtaEl.querySelectorAll(".dsutun.hedef").forEach(s => s.classList.remove("hedef"));
   const s = D && D.tahtalar[aktif].dosyali && e.target.closest && e.target.closest(".dsutun");
   if (!s) return bildir("Dosyalar sekmesinde bir sütunun üstüne bırak");
+  if (baglantiSurukleniyor(e)) {
+    const satirlar = e.dataTransfer.getData("text/uri-list").split(/\r?\n/).filter(x => x.trim() && !x.startsWith("#"));
+    const urller = baglantilarBul(satirlar.join("\n") || e.dataTransfer.getData("text/plain"));
+    if (!urller.length) return bildir("Yalnız http:// ya da https:// bağlantı eklenir");
+    return urller.forEach(u => baglantiEkle(u, s.dataset.sutun, urller.length === 1));
+  }
   const fs = [...e.dataTransfer.files];
   fs.forEach(f => yukle(f, s.dataset.sutun, fs.length === 1));
 });
