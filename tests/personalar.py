@@ -12,6 +12,7 @@ Gerekenler: Python 3.10+, `pip install playwright`, `python -m playwright instal
 Ekran görüntüleri ve sunucu günlüğü --cikti dizinine yazılır (varsayılan: geçici dizin).
 """
 import argparse
+import atexit
 import datetime
 import json
 import os
@@ -40,6 +41,8 @@ def bos_port():
 
 
 class Sunucu:
+    acik = set()   # yarıda kesilen çalıştırmada açık sunucu kalmasın
+
     def __init__(self, cikti, ad):
         self.port = bos_port()
         self.veri = tempfile.mkdtemp(prefix=f"khipu-{ad}-")
@@ -54,6 +57,7 @@ class Sunucu:
         ek = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
         self.p = subprocess.Popen([sys.executable, "-u", os.path.join(KOK, "app.py")], cwd=KOK, env=env,
                                   stdout=self.gunluk, stderr=subprocess.STDOUT, **ek)
+        Sunucu.acik.add(self.p)
         son = time.time() + 15
         while time.time() < son:
             try:
@@ -73,6 +77,7 @@ class Sunucu:
             except (subprocess.TimeoutExpired, OSError):
                 self.p.kill()
                 self.p.wait(5)
+            Sunucu.acik.discard(self.p)
             self.p = None
 
     def kapat(self):
@@ -1274,6 +1279,15 @@ class Kaos(Persona):
 
 
 PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos]
+
+
+@atexit.register
+def _artiklari_kapat():
+    for p in list(Sunucu.acik):
+        try:
+            p.kill()
+        except OSError:
+            pass
 
 
 def tarayici_ac(pw, gizli):
