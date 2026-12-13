@@ -544,6 +544,8 @@ def islem(o):
     """Tahtayı değiştirir. Kullanıcıya gösterilecek bir mesaj varsa döndürür."""
     tip = o.get("tip")
     ad = o.get("tahta")
+    if tuval_islem(o):   # karalama tuvali: KARALAMA bölümü
+        return
 
     if tip == "kart_ekle":
         t = kartli(ad)
@@ -897,6 +899,9 @@ def metin_ozet():
              "Dosya indirmek: GET /api/dosya/<id>"]
     for t in D["tahtalar"].values():
         satir.append(f"\n## {t['ad']}")
+        if t.get("tuval"):   # karalama tuvali: KARALAMA bölümü
+            satir += tuval_metin(t)
+            continue
         if t.get("dosyali"):
             for s in t["sutunlar"]:
                 ds = [d for d in t["dosyalar"] if d["sutun"] == s["id"]]
@@ -933,6 +938,394 @@ def metin_ozet():
     if not D["serit"]:
         satir.append("(boş)")
     return "\n".join(satir) + "\n"
+
+
+# ======================================================================
+# ---------- KARALAMA: sonsuz tuval ----------
+# Yapışkan not, şekil, yazı, bağ (ok), kalem çizgisi, çerçeve. İstemci: karalama.js.
+# Bölüm kendi başına durur; dışarıdan kancalar: islem() başı (tuval_islem),
+# metin_ozet() (tuval_metin), do_GET (/karalama.js), yüklemede tuval_gocur().
+# Geri al kişi başınadır (tarayıcının "oturum" kimliği) ve ayrı yığında tutulur,
+# böylece tuvaldeki sık taşımalar öbür sekmelerin geri al yığınını itmez.
+# ======================================================================
+TUVAL_TAHTA = ("karalama",)
+NESNE_MAX = 1500
+NESNE_TUR = ("not", "sekil", "yazi", "bag", "kalem", "cerceve")
+KUTU_TUR = ("not", "sekil", "yazi", "cerceve")
+NESNE_RENK = ("siyah", "kirmizi", "sari", "yesil", "mavi", "gri")
+SEKIL_TUR = ("dikdortgen", "yuvarlak", "elips", "baklava")
+SEKIL_AD = {"dikdortgen": "dikdörtgen", "yuvarlak": "yuvarlak köşe", "elips": "elips", "baklava": "baklava"}
+RENK_AD = {"siyah": "siyah", "kirmizi": "kırmızı", "sari": "sarı", "yesil": "yeşil", "mavi": "mavi", "gri": "gri"}
+NESNE_HARF = 600
+BASLIK_HARF = 60
+ETIKET_HARF = 80
+TUVAL_SINIR = 20000       # konum sınırı (± dünya birimi)
+KUTU_EN_COK = 8000        # en/boy sınırı
+KALEM_NOKTA = 1500        # tek çizgide nokta
+TOPLAM_NOKTA = 60000      # tuvaldeki tüm kalem noktaları
+TOPLU_MAX = NESNE_MAX     # tek istekte en çok nesne (asıl sınır istek boyu: 1 MB)
+GERI_MAX = 80             # tuval geri al yığını (tüm kişiler)
+_NID = re.compile(r"[0-9a-z]{4,20}")
+
+
+def _tuval(ad):
+    t = D["tahtalar"].get(ad)
+    return t if t and t.get("tuval") else None
+
+
+def _sayi(v, alt, ust, ne="Konum"):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise Hata(f"{ne} bozuk")
+    if f != f or f in (float("inf"), float("-inf")):
+        raise Hata(f"{ne} bozuk")
+    return max(alt, min(ust, int(round(f))))
+
+
+def _yazi(v, n, ne):
+    s = str(v or "").replace("\r\n", "\n").replace("\r", "\n")
+    s = "".join(c for c in s if c in "\n\t" or ord(c) >= 32)
+    s = "\n".join(l.rstrip() for l in s.split("\n")).strip("\n")
+    if len(s) > n:
+        raise Hata(f"{ne} en çok {n} harf olabilir ({len(s)} yazıldı)")
+    return s
+
+
+def _uc(u, harita):
+    """Bağ ucu: {"id": nesne} (nesneye bağlı) ya da {"x", "y"} (serbest nokta)."""
+    if not isinstance(u, dict):
+        raise Hata("Bağ ucu bozuk")
+    if u.get("id") is not None:
+        h = harita.get(u.get("id"))
+        if not h or h["tur"] not in KUTU_TUR:
+            raise Hata("Bağlanan nesne bulunamadı (başkası silmiş olabilir)")
+        return {"id": h["id"]}
+    return {"x": _sayi(u.get("x"), -TUVAL_SINIR, TUVAL_SINIR), "y": _sayi(u.get("y"), -TUVAL_SINIR, TUVAL_SINIR)}
+
+
+def nesne_denetle(o, harita):
+    """İstemciden gelen nesneyi doğrular, bilinen alanlarla yeniden kurar."""
+    if not isinstance(o, dict):
+        raise Hata("Nesne bozuk")
+    tur = o.get("tur")
+    if tur not in NESNE_TUR:
+        raise Hata("Nesne türü bilinmiyor")
+    nid = o.get("id")
+    if not (isinstance(nid, str) and _NID.fullmatch(nid)):
+        nid = yeni_id()
+    varsayilan = {"not": "sari", "cerceve": "gri"}.get(tur, "siyah")
+    n = {"id": nid, "tur": tur, "renk": o.get("renk") if o.get("renk") in NESNE_RENK else varsayilan}
+    S = TUVAL_SINIR
+    if tur == "bag":
+        n["a"], n["b"] = _uc(o.get("a"), harita), _uc(o.get("b"), harita)
+        if n["a"].get("id") and n["a"].get("id") == n["b"].get("id"):
+            raise Hata("Bağın iki ucu aynı nesneye bağlanamaz")
+        n["stil"] = "dirsek" if o.get("stil") == "dirsek" else "duz"
+        n["uc"] = o.get("uc") is not False
+        n["bas"] = o.get("bas") is True
+        n["metin"] = _yazi(o.get("metin"), ETIKET_HARF, "Bağ yazısı")
+        return n
+    n["x"], n["y"] = _sayi(o.get("x"), -S, S), _sayi(o.get("y"), -S, S)
+    if tur == "kalem":
+        p = o.get("n")
+        if not isinstance(p, list) or not 2 <= len(p) <= KALEM_NOKTA:
+            raise Hata(f"Çizgi bozuk (en çok {KALEM_NOKTA} nokta)")
+        noktalar = []
+        for q in p:
+            if not (isinstance(q, list) and len(q) == 2):
+                raise Hata("Çizgi bozuk")
+            noktalar.append([_sayi(q[0], -KUTU_EN_COK, KUTU_EN_COK), _sayi(q[1], -KUTU_EN_COK, KUTU_EN_COK)])
+        n["n"] = noktalar
+        return n
+    n["w"] = _sayi(o.get("w", 160), 8, KUTU_EN_COK, "Boyut")
+    n["h"] = _sayi(o.get("h", 160), 8, KUTU_EN_COK, "Boyut")
+    if tur == "cerceve":
+        n["metin"] = _yazi(o.get("metin"), BASLIK_HARF, "Çerçeve adı").replace("\n", " ")
+    else:
+        n["metin"] = _yazi(o.get("metin"), NESNE_HARF, "Yazı")
+    if tur == "sekil":
+        n["sekil"] = o.get("sekil") if o.get("sekil") in SEKIL_TUR else "dikdortgen"
+    if tur == "yazi":
+        n["boyut"] = _sayi(o.get("boyut", 24), 8, 240, "Yazı boyu")
+        n["oto"] = o.get("oto") is not False   # en, yazıya göre kendiliğinden büyür
+    return n
+
+
+def _nokta_denetle(ns):
+    if sum(len(n["n"]) for n in ns if n["tur"] == "kalem") > TOPLAM_NOKTA:
+        raise Hata("Tuvalde çok fazla kalem çizgisi var, biraz sil")
+
+
+def _oturum(v):
+    return v if isinstance(v, str) and _NID.fullmatch(v) else None
+
+
+def _geri_kaydet(ad, oturum, kayit):
+    """kayit: [[ne, id, önceki hali, sıra], ...]; ne = ekle | degis | sil."""
+    if not kayit:
+        return
+    y = D.setdefault("tuval_geri", [])
+    y.append({"tahta": ad, "oturum": oturum, "kayit": kayit, "z": simdi()})
+    del y[:-GERI_MAX]
+    _geri_ozet()
+
+
+def _geri_ozet():
+    """Her tuvale kimin kaç geri alma hakkı olduğu (istemci "Geri al" düğmesi için)."""
+    for ad, t in D["tahtalar"].items():
+        if t.get("tuval"):
+            t["geri_oturum"] = [g["oturum"] for g in D.get("tuval_geri", []) if g["tahta"] == ad]
+
+
+def _merkez(n):
+    if n["tur"] == "kalem":
+        xs, ys = [p[0] for p in n["n"]], [p[1] for p in n["n"]]
+        return {"x": n["x"] + (min(xs) + max(xs)) // 2, "y": n["y"] + (min(ys) + max(ys)) // 2}
+    return {"x": n["x"] + n["w"] // 2, "y": n["y"] + n["h"] // 2}
+
+
+def _baglari_onar(t, kalkan):
+    """Ucu artık olmayan nesneye bakan bağ: ucu kalkan nesnenin yerinde serbest kalır."""
+    ids = {n["id"] for n in t["nesneler"]}
+    yeni = []
+    for n in t["nesneler"]:
+        if n["tur"] == "bag":
+            for u in ("a", "b"):
+                bag_id = n[u].get("id")
+                if bag_id and bag_id not in ids:
+                    if bag_id not in kalkan:
+                        n = None
+                        break
+                    n = {**n, u: _merkez(kalkan[bag_id])}
+            if n is None:
+                continue
+        yeni.append(n)
+    t["nesneler"] = yeni
+
+
+def _alan_geri(ns, simdiki, once):
+    """Geri al: değişen alanlar eski değerine döner; geçersiz kalırsa (ör. bağın ucu silinmiş) dokunulmaz."""
+    if "alan" not in once:
+        return once
+    geri = {**simdiki, **once["alan"]}
+    for k in once["yok"]:
+        geri.pop(k, None)
+    try:
+        n = nesne_denetle(geri, {x["id"]: x for x in ns})
+    except Hata:
+        return simdiki
+    n["eklendi"], n["degisti"] = simdiki.get("eklendi", simdi()), simdi()
+    return n
+
+
+def tuval_islem(o):
+    """Tuval işlemleri. İşlem bu bölümünse True döner (islem() başka bir şey yapmaz)."""
+    import copy
+    tip, ad = str(o.get("tip") or ""), o.get("tahta")
+    t = _tuval(ad)
+    if tip.startswith("cizim_") and t:
+        raise Hata("Karalama yenilendi; sayfayı yenile")
+    if tip == "geri_al" and t:
+        oturum = _oturum(o.get("oturum"))
+        y = D.setdefault("tuval_geri", [])
+        for i in range(len(y) - 1, -1, -1):
+            if y[i]["tahta"] == ad and y[i]["oturum"] in (None, oturum):
+                break
+        else:
+            raise Hata("Karalamada geri alınacak bir şey yok")
+        g = y.pop(i)
+        ns, kalkan = t["nesneler"], {}
+        for ne, nid, once, sira in g["kayit"]:
+            yer = next((j for j, n in enumerate(ns) if n["id"] == nid), None)
+            if ne == "ekle" and yer is not None:
+                kalkan[nid] = ns.pop(yer)
+            elif ne == "degis" and yer is not None:
+                ns[yer] = _alan_geri(ns, ns[yer], once)
+            elif ne == "sil" and yer is None:
+                ns.insert(min(sira, len(ns)), once)
+            elif ne == "sira" and yer is not None:
+                ns.insert(min(sira, len(ns) - 1), ns.pop(yer))
+        _baglari_onar(t, kalkan)
+        _geri_ozet()
+        return True
+    if tip not in ("nesne_ekle", "nesne_guncelle", "nesne_sil", "nesne_one"):
+        return False
+    if not t:
+        raise Hata("Bu tahtada tuval yok")
+    oturum = _oturum(o.get("oturum"))
+    ns = t["nesneler"]
+    harita = {n["id"]: n for n in ns}
+
+    if tip == "nesne_ekle":
+        liste = o.get("nesneler") if "nesneler" in o else [o.get("nesne")]
+        if not isinstance(liste, list) or not liste or len(liste) > TOPLU_MAX:
+            raise Hata(f"Tek seferde en çok {TOPLU_MAX} nesne eklenir")
+        if len(ns) + len(liste) > NESNE_MAX:
+            raise Hata(f"Tuval doldu ({NESNE_MAX} nesne), biraz sil")
+        yeni = []
+        # önce kutular, sonra bağlar: bağ aynı istekte eklenen nesneye bağlanabilsin
+        for g in sorted(liste, key=lambda g: isinstance(g, dict) and g.get("tur") == "bag"):
+            n = nesne_denetle(g, harita)
+            if n["id"] in harita:
+                raise Hata("Bu nesne zaten var")
+            n["eklendi"] = n["degisti"] = simdi()
+            harita[n["id"]] = n
+            yeni.append(n)
+        _nokta_denetle(ns + yeni)
+        ns.extend(yeni)
+        _geri_kaydet(ad, oturum, [["ekle", n["id"], None, None] for n in yeni])
+
+    elif tip == "nesne_guncelle":
+        degisim = o.get("degisim")
+        if not isinstance(degisim, list) or not degisim or len(degisim) > TOPLU_MAX:
+            raise Hata("Değişiklik bozuk")
+        kayit = []
+        for d in degisim:
+            if not isinstance(d, dict):
+                raise Hata("Değişiklik bozuk")
+            n = harita.get(d.get("id"))
+            if not n:
+                continue   # başkası silmiş: kalanlar yine uygulanır
+            alanlar = {k: v for k, v in d.items() if k not in ("id", "tur", "eklendi", "degisti")}
+            yeni = nesne_denetle({**n, **alanlar}, harita)
+            yeni["eklendi"], yeni["degisti"] = n.get("eklendi", simdi()), simdi()
+            # geri al yalnız bu işlemin değiştirdiği alanları eski haline döndürür (başkasının işini bozmaz)
+            kayit.append(["degis", n["id"], {"alan": {k: copy.deepcopy(n[k]) for k in alanlar if k in n},
+                                             "yok": [k for k in alanlar if k not in n]}, None])
+            ns[ns.index(n)] = yeni
+            harita[n["id"]] = yeni
+        if not kayit:
+            raise Hata("Nesne bulunamadı (başkası silmiş olabilir)")
+        _nokta_denetle(ns)
+        _geri_kaydet(ad, oturum, kayit)
+
+    elif tip == "nesne_one":   # öne getir: çizim sırasında en üste
+        idler = o.get("idler")
+        if not isinstance(idler, list) or len(idler) > NESNE_MAX:
+            raise Hata("Seçim bozuk")
+        kume = {i for i in idler if isinstance(i, str)}
+        kayit = [["sira", n["id"], None, i] for i, n in enumerate(ns) if n["id"] in kume]
+        if not kayit:
+            raise Hata("Nesne bulunamadı (başkası silmiş olabilir)")
+        t["nesneler"] = [n for n in ns if n["id"] not in kume] + [n for n in ns if n["id"] in kume]
+        _geri_kaydet(ad, oturum, kayit)
+
+    else:   # nesne_sil: bağlı oklar da gider (geri alınca birlikte gelir)
+        idler = o.get("idler")
+        if not isinstance(idler, list) or len(idler) > NESNE_MAX:
+            raise Hata("Silinecekler bozuk")
+        sil = {i for i in idler if isinstance(i, str)}
+        sil |= {n["id"] for n in ns if n["tur"] == "bag" and (n["a"].get("id") in sil or n["b"].get("id") in sil)}
+        kayit = [["sil", n["id"], n, i] for i, n in enumerate(ns) if n["id"] in sil]
+        if not kayit:
+            raise Hata("Zaten silinmiş")
+        t["nesneler"] = [n for n in ns if n["id"] not in sil]
+        _geri_kaydet(ad, oturum, kayit)
+    return True
+
+
+def tuval_gocur():
+    """Karalama tahtasını tuvale çevirir; eski serbest çizimler (kalem/ok/yazı) nesne olur."""
+    def cevir(c):
+        r = {"siyah": "siyah", "kirmizi": "kirmizi", "mavi": "mavi", "yesil": "yesil"}.get(c.get("renk"), "siyah")
+        z = simdi()
+        n = c.get("n") or []
+        if c.get("tip") == "kalem" and len(n) >= 2:
+            x0, y0 = min(p[0] for p in n), min(p[1] for p in n)
+            return {"id": c.get("id") or yeni_id(), "tur": "kalem", "renk": r, "x": x0, "y": y0,
+                    "n": [[p[0] - x0, p[1] - y0] for p in n][:KALEM_NOKTA], "eklendi": z, "degisti": z}
+        if c.get("tip") == "ok" and len(n) == 2:
+            return {"id": c.get("id") or yeni_id(), "tur": "bag", "renk": r, "a": {"x": n[0][0], "y": n[0][1]},
+                    "b": {"x": n[1][0], "y": n[1][1]}, "stil": "duz", "uc": True, "bas": False, "metin": "",
+                    "eklendi": z, "degisti": z}
+        if c.get("tip") == "yazi" and n:
+            m = str(c.get("metin") or "")[:NESNE_HARF]
+            return {"id": c.get("id") or yeni_id(), "tur": "yazi", "renk": r, "x": n[0][0], "y": n[0][1] - 24,
+                    "w": max(20, len(m) * 14), "h": 32, "metin": m, "boyut": 22, "oto": True, "eklendi": z, "degisti": z}
+        return None
+
+    for ad in TUVAL_TAHTA:
+        t = D["tahtalar"].get(ad)
+        if not t:
+            continue
+        t["tuval"] = True
+        t.setdefault("nesneler", [])
+        if t.get("cizimler"):
+            t["nesneler"][:0] = [n for n in map(cevir, t["cizimler"]) if n]
+            t["cizimler"] = []
+        # eski geri al kayıtları (silinmiş çizimler) tuval yığınına taşınır: herkes geri alabilir
+        eski = [g for g in D.get("cop", []) if g.get("tur") == "cizim" and g.get("tahta") == ad]
+        if eski:
+            D["cop"] = [g for g in D["cop"] if g not in eski]
+            for g in eski:
+                ns = [n for n in map(cevir, g["cizimler"]) if n]
+                if ns:
+                    D.setdefault("tuval_geri", []).append(
+                        {"tahta": ad, "oturum": None, "kayit": [["sil", n["id"], n, 0] for n in ns], "z": simdi()})
+    D.setdefault("tuval_geri", [])
+    _geri_ozet()
+
+
+def tuval_metin(t):
+    """Ajanlar için: çerçeve çerçeve notlar ve şekiller, bağlar "A → B"."""
+    ns = t.get("nesneler", [])
+    if not ns:
+        return ["(boş)"]
+    harita = {n["id"]: n for n in ns}
+    say = {k: sum(1 for n in ns if n["tur"] == k) for k in NESNE_TUR}
+
+    def tek(m):
+        return " / ".join(s.strip() for s in str(m or "").split("\n") if s.strip())
+
+    def ad(n):
+        m = tek(n.get("metin"))
+        if m:
+            return f"“{m if len(m) <= 60 else m[:59] + '…'}”"
+        return {"not": "(boş not)", "sekil": f"(boş {SEKIL_AD.get(n.get('sekil'), 'şekil')})",
+                "yazi": "(boş yazı)", "cerceve": "(adsız çerçeve)"}.get(n["tur"], "?")
+
+    def satir(n):
+        m = tek(n.get("metin")) or "(boş)"
+        if n["tur"] == "not":
+            return f"- [not, {RENK_AD[n['renk']]}] {m}"
+        if n["tur"] == "sekil":
+            return f"- [{SEKIL_AD[n['sekil']]}] {m}"
+        return f"- [yazı] {m}"
+
+    def icinde(n, c):
+        mx, my = n["x"] + n["w"] / 2, n["y"] + n["h"] / 2
+        return c["x"] <= mx <= c["x"] + c["w"] and c["y"] <= my <= c["y"] + c["h"]
+
+    sira = lambda n: (round(n["y"] / 40), n["x"])   # aşağı yukarı aynı satırdakiler soldan sağa
+    kutular = [n for n in ns if n["tur"] in ("not", "sekil", "yazi")]
+    cerceveler = sorted((n for n in ns if n["tur"] == "cerceve"), key=sira)
+    out = [f"Tuval: {say['not']} not, {say['sekil']} şekil, {say['yazi']} yazı, {say['bag']} bağ, "
+           f"{say['cerceve']} çerçeve, {say['kalem']} kalem çizgisi"]
+    yerlesen = set()
+    for c in cerceveler:
+        ic = [n for n in kutular if n["id"] not in yerlesen and icinde(n, c)]
+        out.append(f"### Çerçeve: {tek(c.get('metin')) or '(adsız)'}" + ("" if ic else " (boş)"))
+        for n in sorted(ic, key=sira):
+            yerlesen.add(n["id"])
+            out.append(satir(n))
+    dis = sorted((n for n in kutular if n["id"] not in yerlesen), key=sira)
+    if dis:
+        out.append("### Çerçeve dışında" if cerceveler else "### Notlar ve şekiller")
+        out += [satir(n) for n in dis]
+    baglar = [n for n in ns if n["tur"] == "bag"]
+    if baglar:
+        out.append("### Bağlar")
+        for b in baglar:
+            uc = [ad(harita[b[u]["id"]]) if b[u].get("id") in harita else "(boş nokta)" for u in ("a", "b")]
+            ok = "↔" if b.get("uc") and b.get("bas") else "→" if b.get("uc") else "←" if b.get("bas") else "—"
+            out.append(f"- {uc[0]} {ok} {uc[1]}" + (f" ({tek(b.get('metin'))})" if b.get("metin") else ""))
+    return out
+
+
+tuval_gocur()
+# ---------- KARALAMA sonu ----------
+# ======================================================================
 
 
 # ---------- HTTP ----------
@@ -978,6 +1371,9 @@ class Isleyici(BaseHTTPRequestHandler):
             with open(os.path.join(STATIK, "index.html"), "rb") as f:
                 sayfa = f.read().replace(b"__EKIP__", html_kacis(EKIP).encode())
                 return self.cevap(200, sayfa, "text/html; charset=utf-8")
+        if yol == "/karalama.js":   # karalama tuvalinin istemcisi
+            with open(os.path.join(STATIK, "karalama.js"), "rb") as f:
+                return self.cevap(200, f.read(), "text/javascript; charset=utf-8")
         if yol == "/api/durum":
             with kilit:
                 return self.cevap(200, genel())

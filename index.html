@@ -341,6 +341,7 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
 <footer id="altbar"></footer>
 <div id="bildirim"></div>
 
+<script src="karalama.js"></script>
 <script>
 "use strict";
 const GEN = 1280, YUK = 720;
@@ -430,6 +431,8 @@ function ciz() {
 
   ustCiz();
   const t = D.tahtalar[aktif];
+  if (window.Tuval) Tuval.goster(t.tuval ? aktif : null);   // karalama: sonsuz tuval (karalama.js)
+  if (t.tuval) { seritCiz(); return; }
   tahtaEl.replaceChildren();
   if (t.dosyali) dosyaCiz(t);
   else {
