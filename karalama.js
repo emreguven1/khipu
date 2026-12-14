@@ -46,7 +46,7 @@ const ARACLAR = [["sec", "Seç", "V"], ["el", "El (kaydır)", "H"], ["not", "Yap
   ["yazi", "Yazı", "Y"], ["bag", "Bağ (ok)", "O"], ["kalem", "Kalem", "L"], ["silgi", "Silgi: kalem çizgisini siler", "S"],
   ["cerceve", "Çerçeve", "F"]];
 const TUS = {v: "sec", h: "el", n: "not", r: "sekil", y: "yazi", o: "bag", l: "kalem", s: "silgi", f: "cerceve"};
-const KUTU = new Set(["not", "sekil", "yazi", "cerceve"]);     // bağ bağlanabilen, boyutlanabilen
+const KUTU = new Set(["not", "sekil", "yazi", "cerceve", "gorsel"]);     // bağ bağlanabilen, boyutlanabilen
 const METINLI = new Set(["not", "sekil", "yazi", "cerceve", "bag"]);
 const HARF = {not: 600, sekil: 600, yazi: 600, cerceve: 60, bag: 80};
 const ZUM_EN_AZ = 0.1, ZUM_EN_COK = 4;
@@ -105,7 +105,11 @@ const CSS = `
 .tv-vur{fill:none;stroke:transparent;stroke-linecap:round;stroke-linejoin:round;pointer-events:stroke;cursor:move}
 .tv-be{position:absolute;transform:translate(-50%,-50%);background:#FAF9F6;padding:1px 6px;font-size:14px;line-height:1.3;
   white-space:pre;pointer-events:auto;cursor:move;border-radius:2px}
-.tv-katman .tv-not:hover,.tv-katman .tv-sekil:hover,.tv-katman .tv-yazi:hover{outline:1px solid rgba(200,75,49,.45);outline-offset:1px}
+.tv-katman .tv-not:hover,.tv-katman .tv-sekil:hover,.tv-katman .tv-yazi:hover,.tv-katman .tv-gorsel:hover{outline:1px solid rgba(200,75,49,.45);outline-offset:1px}
+.tv-gorsel{border:1px solid #CFCBC0;border-radius:2px;background:#FFFFFF;cursor:move;display:flex;flex-direction:column;overflow:hidden}
+.tv-gorsel img{flex:1;min-height:0;width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;user-select:none}
+.tv-gorsel .tv-gm{flex:none;padding:4px 8px;border-top:1px solid #E5E3DC;background:#FDFCFA;font-size:12px;line-height:1.3;color:#141413;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
 .tv-duzende .tv-m,.tv-duzende.tv-yazi,.tv-duzende .tv-cb,.tv-duzende .tv-be{visibility:hidden}
 .tv-ekap{position:absolute;display:flex;align-items:center;justify-content:center}
 .tv-ed{outline:none;color:#141413;line-height:1.25;white-space:pre-wrap;overflow-wrap:anywhere;cursor:text;user-select:text;
@@ -448,6 +452,11 @@ function nesneEl(n, yol) {
   if (n.tur === "yazi") {
     return h("div", {class: `tv-n tv-yazi${n.oto !== false ? " oto" : ""}${n.metin ? "" : " bos"}${duzende}`, "data-nid": n.id, text: n.metin,
       style: `left:${n.x}px;top:${n.y}px;font-size:${n.boyut || 24}px;color:${koyu}` + (n.oto !== false ? "" : `;width:${n.w}px`)});
+  }
+  if (n.tur === "gorsel") {
+    return h("div", {class: "tv-n tv-gorsel", "data-nid": n.id, style: `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px`},
+      h("img", {src: "api/tuval/gorsel/" + n.gorsel_id, alt: n.metin || n.ad || "Görsel", draggable: "false"}),
+      n.metin ? h("div", {class: "tv-gm", text: n.metin}) : null);
   }
   if (n.tur === "cerceve") {
     return h("div", {class: `tv-n tv-cerceve${duzende}`, "data-nid": n.id, style: `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px`},

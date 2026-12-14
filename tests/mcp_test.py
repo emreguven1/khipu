@@ -62,7 +62,8 @@ def main():
         beklenen = {
             "khipu_oku", "khipu_degisiklikler", "khipu_kart_ekle", "khipu_kart_tasi",
             "khipu_serit_yaz", "khipu_baglanti_ekle", "khipu_dosya_yukle",
-            "khipu_dosya_indir", "khipu_ek_yukle", "khipu_oda_oku", "khipu_oda_yaz",
+            "khipu_dosya_indir", "khipu_ek_yukle", "khipu_karalama_gorsel",
+            "khipu_oda_oku", "khipu_oda_yaz",
         }
         assert adlar == beklenen, adlar
 
@@ -119,6 +120,36 @@ def main():
         assert not r["result"]["isError"] and "telegram_eki.txt" in r["result"]["content"][0]["text"], r
         r = rpc(13, "tools/call", {"name": "khipu_ek_yukle", "arguments": {"yol": os.path.join(KOK, "app.py")}})
         assert r["result"]["isError"], f"izinli dizin dışı kabul edildi: {r}"
+
+        # Karalamaya görsel ekle (geçerli 200x100 PNG kabul, metin dosyası red)
+        import struct, zlib
+        def sahte_png(w, h):
+            def parca(tur, veri):
+                return struct.pack(">I", len(veri)) + tur + veri + struct.pack(">I", zlib.crc32(tur + veri) & 0xFFFFFFFF)
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+            ham = b"".join(b"\x00" + b"\xfa\xf9\xf6" * w for _ in range(h))
+            return b"\x89PNG\r\n\x1a\n" + parca(b"IHDR", ihdr) + parca(b"IDAT", zlib.compress(ham)) + parca(b"IEND", b"")
+
+        ornek_png = pathlib.Path(media_dir) / "sema.png"
+        ornek_png.write_bytes(sahte_png(400, 200))
+        r = rpc(130, "tools/call", {"name": "khipu_karalama_gorsel", "arguments": {
+            "yol": str(ornek_png), "metin": "Mimari taslak", "genislik": 400,
+        }})
+        assert not r["result"]["isError"], r
+        g_txt = r["result"]["content"][0]["text"]
+        assert "400×200" in g_txt and "görsel:" in g_txt, g_txt
+        gid = g_txt.split("görsel:")[1].split("]")[0]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/tuval/gorsel/{gid}", timeout=5) as resp:
+            assert resp.headers.get("Content-Type") == "image/png"
+            assert resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # Metin dosyası görsel olarak reddedilmeli
+        r = rpc(131, "tools/call", {"name": "khipu_karalama_gorsel", "arguments": {"yol": str(ek_dosya)}})
+        assert r["result"]["isError"], r
+
+        # /api/metin çıktısında karalamadaki görsel görünmeli
+        r = rpc(132, "tools/call", {"name": "khipu_oku", "arguments": {}})
+        assert "[görsel] Mimari taslak" in r["result"]["content"][0]["text"], r["result"]["content"][0]["text"]
 
         # Arka plan değişiklik günlüğü: tüm işlemler kaydedilmiş olmalı + diskte olaylar.jsonl kalıcı olmalı
         r = rpc(14, "tools/call", {"name": "khipu_degisiklikler", "arguments": {"son_saat": 1}})

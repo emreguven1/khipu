@@ -26,6 +26,10 @@ MEDIA_DIR = pathlib.Path(os.environ.get("KHIPU_MEDIA_DIR", str(HERMES_HOME / "ca
 IZINLI_EK_DIZINLER = (
     MEDIA_DIR,
     (HERMES_HOME / "cache" / "documents").resolve(),
+    (HERMES_HOME / "cache" / "images").resolve(),
+    (HERMES_HOME / "cache" / "vision").resolve(),
+    (HERMES_HOME / "cache" / "screenshots").resolve(),
+    (HERMES_HOME / "cache" / "audio").resolve(),
     (HERMES_HOME / "attachments").resolve(),
     (HERMES_HOME / "image_cache").resolve(),
     (HERMES_HOME / "document_cache").resolve(),
@@ -265,6 +269,28 @@ ARACLAR = [
                 "ad": {"type": "string", "description": "İsteğe bağlı Khipu'da görünecek dosya adı."},
                 "aciklama": {"type": "string", "description": "Kısa açıklama (en çok 70 harf)."},
                 "sutun": {"type": "string", "description": "Hedef sütun adı (ör. kişi adı veya 'Ortak'). Boşsa Ajanlar."},
+            },
+            "required": ["yol"],
+        },
+    },
+    {
+        "name": "khipu_karalama_gorsel",
+        "description": (
+            "Telegram üzerinden gönderilip Hermes önbelleğine inmiş bir görseli (PNG, JPEG, WEBP, GIF) "
+            "doğrudan Khipu 'Karalama' sonsuz tuvaline taşınır/boyutlanır görsel nesnesi olarak yerleştirir. "
+            "Kullanıcı 'bunu karalamaya gönder / tuvale koy' dediğinde kullan."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "yol": {"type": "string", "description": "Hermes önbelleğindeki yerel görsel yolu."},
+                "metin": {"type": "string", "description": "İsteğe bağlı görselin altında görünecek kısa başlık/açıklama."},
+                "ad": {"type": "string", "description": "İsteğe bağlı görsel adı."},
+                "genislik": {
+                    "type": "integer",
+                    "default": 420,
+                    "description": "Tuvaldeki hedef genişlik (120-800 px, varsayılan: 420; boy orantılı hesaplanır).",
+                },
             },
             "required": ["yol"],
         },
@@ -531,6 +557,27 @@ def arac_calistir(ad, arg):
         kod, y, _ = http_istek("/api/dosya?" + urllib.parse.urlencode(q), ham_bayt=bayt)
         if kod in (200, 201) and isinstance(y, dict):
             return True, f"Telegram eki Khipu'ya yüklendi [id:{y.get('id')}]: {dosya_ad} ({len(bayt)} bayt)."
+        return False, str(y)
+
+    if ad == "khipu_karalama_gorsel":
+        p = izinli_ek_yolu(arg.get("yol"))
+        if not p:
+            return False, "Görsel bulunamadı veya izinli Hermes medya/önbellek dizinleri dışında."
+        bayt = p.read_bytes()
+        if not bayt:
+            return False, "Görsel dosyası boş."
+        dosya_ad = guvenli_dosya_adi(arg.get("ad") or p.name)
+        q = {"ad": dosya_ad, "kim": AJAN_AD, "tahta": "karalama"}
+        if arg.get("metin"):
+            q["metin"] = str(arg.get("metin"))[:200]
+        if arg.get("genislik"):
+            q["genislik"] = str(arg.get("genislik"))
+        kod, y, _ = http_istek("/api/tuval/gorsel?" + urllib.parse.urlencode(q), ham_bayt=bayt)
+        if kod in (200, 201) and isinstance(y, dict):
+            return True, (
+                f"Görsel Karalama tuvaline eklendi [id:{y.get('id')}, görsel:{y.get('gorsel_id')}]: "
+                f"{dosya_ad} ({y.get('w')}×{y.get('h')})."
+            )
         return False, str(y)
 
     if ad == "khipu_oda_oku":

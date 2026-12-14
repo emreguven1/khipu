@@ -13,6 +13,7 @@ import queue
 import re
 import shutil
 import signal
+import struct
 import sys
 import threading
 import time
@@ -1605,8 +1606,11 @@ def metin_ozet(idler=False):
 # ======================================================================
 TUVAL_TAHTA = ("karalama",)
 NESNE_MAX = 1500
-NESNE_TUR = ("not", "sekil", "yazi", "bag", "kalem", "cerceve")
-KUTU_TUR = ("not", "sekil", "yazi", "cerceve")
+NESNE_TUR = ("not", "sekil", "yazi", "bag", "kalem", "cerceve", "gorsel")
+KUTU_TUR = ("not", "sekil", "yazi", "cerceve", "gorsel")
+TUVAL_GORSEL_DIZIN = os.path.join(VERI, "tuval_gorsel")
+TUVAL_GORSEL_MAX = 15 * 1024 * 1024
+TUVAL_GORSEL_TUR = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
 NESNE_RENK = ("siyah", "kirmizi", "sari", "yesil", "mavi", "gri")
 SEKIL_TUR = ("dikdortgen", "yuvarlak", "elips", "baklava")
 SEKIL_AD = {"dikdortgen": "dikdörtgen", "yuvarlak": "yuvarlak köşe", "elips": "elips", "baklava": "baklava"}
@@ -1704,7 +1708,75 @@ def nesne_denetle(o, harita):
     if tur == "yazi":
         n["boyut"] = _sayi(o.get("boyut", 24), 8, 240, "Yazı boyu")
         n["oto"] = o.get("oto") is not False   # en, yazıya göre kendiliğinden büyür
+    if tur == "gorsel":
+        gid = str(o.get("gorsel_id") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{10}", gid):
+            raise Hata("Görsel kimliği bozuk")
+        n["gorsel_id"] = gid
+        n["ad"] = _yazi(o.get("ad"), 120, "Görsel adı").replace("\n", " ")
     return n
+
+
+def gorsel_incele(bayt):
+    """Saf standart kitaplıkla PNG/JPEG/WEBP/GIF doğrulaması ve (uzantı, en, boy) çıkarımı."""
+    if not bayt or len(bayt) < 12:
+        raise Hata("Görsel dosyası boş veya bozuk")
+    if len(bayt) > TUVAL_GORSEL_MAX:
+        raise Hata(f"Görsel en çok {TUVAL_GORSEL_MAX // (1024 * 1024)} MB olabilir")
+    if bayt[:8] == b"\x89PNG\r\n\x1a\n" and len(bayt) >= 24:
+        w, h = struct.unpack(">II", bayt[16:24])
+        return ".png", w, h
+    if bayt[:6] in (b"GIF87a", b"GIF89a") and len(bayt) >= 10:
+        w, h = struct.unpack("<HH", bayt[6:10])
+        return ".gif", w, h
+    if bayt[:4] == b"RIFF" and bayt[8:12] == b"WEBP" and len(bayt) >= 30:
+        tip = bayt[12:16]
+        if tip == b"VP8X" and len(bayt) >= 30:
+            w = 1 + int.from_bytes(bayt[24:27], "little")
+            h = 1 + int.from_bytes(bayt[27:30], "little")
+            return ".webp", w, h
+        if tip == b"VP8 " and len(bayt) >= 30:
+            w, h = struct.unpack("<HH", bayt[26:30])
+            return ".webp", w & 0x3FFF, h & 0x3FFF
+        if tip == b"VP8L" and len(bayt) >= 25:
+            b0, b1, b2, b3 = bayt[21:25]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return ".webp", w, h
+        return ".webp", 420, 300
+    if bayt[:2] == b"\xff\xd8":
+        i, n = 2, len(bayt)
+        while i + 9 < n:
+            if bayt[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and bayt[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            m = bayt[i]
+            i += 1
+            if m in (0xD8, 0xD9, 0x01) or 0xD0 <= m <= 0xD7:
+                continue
+            if i + 2 > n:
+                break
+            boy = struct.unpack(">H", bayt[i:i + 2])[0]
+            if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) and i + 7 <= n:
+                h, w = struct.unpack(">HH", bayt[i + 3:i + 7])
+                return ".jpg", w, h
+            i += max(2, boy)
+        return ".jpg", 420, 300
+    raise Hata("Yalnız PNG, JPEG, WEBP veya GIF görseli karalamaya eklenebilir")
+
+
+def tuval_gorsel_yol(gid):
+    if not re.fullmatch(r"[0-9a-f]{10}", str(gid or "")):
+        return None, None
+    for uz, mime in TUVAL_GORSEL_TUR.items():
+        p = os.path.join(TUVAL_GORSEL_DIZIN, gid + uz)
+        if os.path.isfile(p):
+            return p, mime
+    return None, None
 
 
 def _nokta_denetle(ns):
@@ -1941,7 +2013,8 @@ def tuval_metin(t):
         if m:
             return f"“{m if len(m) <= 60 else m[:59] + '…'}”"
         return {"not": "(boş not)", "sekil": f"(boş {SEKIL_AD.get(n.get('sekil'), 'şekil')})",
-                "yazi": "(boş yazı)", "cerceve": "(adsız çerçeve)"}.get(n["tur"], "?")
+                "yazi": "(boş yazı)", "cerceve": "(adsız çerçeve)",
+                "gorsel": n.get("ad") or "(görsel)"}.get(n["tur"], "?")
 
     def satir(n):
         m = tek(n.get("metin")) or "(boş)"
@@ -1949,6 +2022,9 @@ def tuval_metin(t):
             return f"- [not, {RENK_AD[n['renk']]}] {m}"
         if n["tur"] == "sekil":
             return f"- [{SEKIL_AD[n['sekil']]}] {m}"
+        if n["tur"] == "gorsel":
+            etiket = tek(n.get("metin")) or n.get("ad") or n.get("gorsel_id")
+            return f"- [görsel] {etiket}"
         return f"- [yazı] {m}"
 
     def icinde(n, c):
@@ -1956,10 +2032,11 @@ def tuval_metin(t):
         return c["x"] <= mx <= c["x"] + c["w"] and c["y"] <= my <= c["y"] + c["h"]
 
     sira = lambda n: (round(n["y"] / 40), n["x"])   # aşağı yukarı aynı satırdakiler soldan sağa
-    kutular = [n for n in ns if n["tur"] in ("not", "sekil", "yazi")]
+    kutular = [n for n in ns if n["tur"] in ("not", "sekil", "yazi", "gorsel")]
     cerceveler = sorted((n for n in ns if n["tur"] == "cerceve"), key=sira)
+    gorsel_ek = f", {say['gorsel']} görsel" if say.get("gorsel") else ""
     out = [f"Tuval: {say['not']} not, {say['sekil']} şekil, {say['yazi']} yazı, {say['bag']} bağ, "
-           f"{say['cerceve']} çerçeve, {say['kalem']} kalem çizgisi"]
+           f"{say['cerceve']} çerçeve, {say['kalem']} kalem çizgisi{gorsel_ek}"]
     yerlesen = set()
     for c in cerceveler:
         ic = [n for n in kutular if n["id"] not in yerlesen and icinde(n, c)]
@@ -2080,7 +2157,86 @@ class Isleyici(BaseHTTPRequestHandler):
             return self.akis()
         if yol.startswith("/api/dosya/"):
             return self.dosya_ver(yol.rsplit("/", 1)[1], "indir=1" in (urlparse(self.path).query or ""))
+        if yol.startswith("/api/tuval/gorsel/"):
+            return self.tuval_gorsel_ver(yol.rsplit("/", 1)[1])
         self.cevap(404, {"hata": "yok"})
+
+    def tuval_gorsel_ver(self, gid):
+        yol, mime = tuval_gorsel_yol(gid)
+        if not yol:
+            return self.cevap(404, {"hata": "Görsel yok"})
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(os.path.getsize(yol)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.end_headers()
+        with open(yol, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def tuval_gorsel_al(self):
+        """POST /api/tuval/gorsel?ad=..&metin=..[&tahta=karalama&x=..&y=..&genislik=..&kim=..], gövde = görsel."""
+        q = parse_qs(urlparse(self.path).query)
+        ilk = lambda a: (q.get(a) or [""])[0]
+        tahta_ad = ilk("tahta") or "karalama"
+        ad = os.path.basename(ilk("ad").replace("\\", "/")).strip()[:120] or "gorsel"
+        kim = " ".join(ilk("kim").split())[:30] or "Ajan"
+        metin = _yazi(ilk("metin"), NESNE_HARF, "Görsel açıklaması")
+        n = int(self.headers.get("Content-Length") or -1)
+        if n <= 0 or n > TUVAL_GORSEL_MAX:
+            raise Hata(f"Görsel boyutu geçersiz (en çok {TUVAL_GORSEL_MAX // (1024 * 1024)} MB)")
+        bayt = self.rfile.read(n)
+        if len(bayt) != n:
+            raise Hata("Görsel yüklemesi yarıda kesildi")
+        uz, ow, oh = gorsel_incele(bayt)
+        ow, oh = max(1, ow), max(1, oh)
+        try:
+            hedef_w = int(ilk("genislik") or 420)
+        except ValueError:
+            hedef_w = 420
+        w = max(120, min(800, hedef_w))
+        h = max(80, min(800, int(round(w * oh / ow))))
+        if h == 800 and oh > ow:
+            w = max(80, int(round(h * ow / oh)))
+        gid = yeni_id()
+        os.makedirs(TUVAL_GORSEL_DIZIN, exist_ok=True)
+        gecici = os.path.join(TUVAL_GORSEL_DIZIN, gid + uz + ".part")
+        hedef = os.path.join(TUVAL_GORSEL_DIZIN, gid + uz)
+        with open(gecici, "wb") as f:
+            f.write(bayt)
+        os.replace(gecici, hedef)
+        with kilit:
+            t = _tuval(tahta_ad)
+            if not t:
+                raise Hata("Tuval tahtası bulunamadı")
+            ns = t["nesneler"]
+            if len(ns) >= NESNE_MAX:
+                raise Hata(f"Tuvalde en çok {NESNE_MAX} nesne sığar")
+            if ilk("x") != "" and ilk("y") != "":
+                x = _sayi(ilk("x"), -TUVAL_SINIR, TUVAL_SINIR)
+                y = _sayi(ilk("y"), -TUVAL_SINIR, TUVAL_SINIR)
+            elif ns:
+                kutular = [u for u in ns if "x" in u and "y" in u]
+                if kutular:
+                    x = _sayi(max(u["x"] + u.get("w", 240) for u in kutular) + 40, -TUVAL_SINIR, TUVAL_SINIR)
+                    y = _sayi(min(u["y"] for u in kutular), -TUVAL_SINIR, TUVAL_SINIR)
+                else:
+                    x, y = 80, 80
+            else:
+                x, y = 80, 80
+            nid = yeni_id()
+            z = simdi()
+            nesne = {
+                "id": nid, "tur": "gorsel", "renk": "gri", "x": x, "y": y, "w": w, "h": h,
+                "gorsel_id": gid, "ad": ad, "metin": metin, "eklendi": z, "degisti": z,
+            }
+            ns.append(nesne)
+            _geri_kaydet(tahta_ad, None, [["ekle", nid, None, len(ns) - 1]])
+            olay_yaz("karalama_gorsel", tahta_ad,
+                     f"Karalamaya görsel eklendi: {metin or ad} ({w}×{h})", kim=kim, id=nid)
+            degisti()
+            surum = D["surum"]
+        return self.cevap(201, {"ok": True, "surum": surum, "id": nid, "gorsel_id": gid, "w": w, "h": h, "x": x, "y": y})
 
     def dosya_ver(self, did, indir=False):
         if not re.fullmatch(r"[0-9a-f]{10}", did):
@@ -2195,6 +2351,18 @@ class Isleyici(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.cevap(400, {"hata": "İstek bozuk"})
             except OSError:   # gönderen yükleme sırasında bağlantıyı kopardı
+                self.close_connection = True
+                return
+        if yol == "/api/tuval/gorsel":
+            try:
+                return self.tuval_gorsel_al()
+            except Hata as h:
+                self.close_connection = True
+                return self.cevap(400, {"hata": str(h)})
+            except ValueError:
+                self.close_connection = True
+                return self.cevap(400, {"hata": "İstek bozuk"})
+            except OSError:
                 self.close_connection = True
                 return
         try:

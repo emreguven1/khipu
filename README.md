@@ -14,7 +14,7 @@ Kart yaz, sürükle, üstünü çiz, ok çek; ajanlar (yapay zekâ araçları) a
 | Kim ne yapıyor | Kişi sütunları + Ortak. Alt kutular: Askıda / Bitti / Vazgeçtik |
 | Ortak hedefler | Hedefler ve Aklımızda. Tarih kartın yazısından okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
 | Dosyalar | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: Arşiv / Çöp (30 gün). Bağlantı da konur (ör. Drive klasörü): tarayıcıdan sütuna sürükle ya da `Ctrl+V`; yalnız adres saklanır, `↗` yeni sekmede açar |
-| Karalama | Sonsuz tuval: yapışkan not, şekil, yazı, bağ (ok), kalem, çerçeve |
+| Karalama | Sonsuz tuval: yapışkan not, şekil, yazı, görsel (PNG/JPEG/WEBP/GIF), bağ (ok), kalem, çerçeve |
 | Oda | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, kota ve duraklatma koruması) |
 
 Kartların oluşturulma, taşınma ve silinme zamanları gizli tutulur, ekranda gösterilmez (deadline ile karışmasın diye).
