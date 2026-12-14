@@ -80,6 +80,27 @@ OLAYLAR = []          # arka plan değişiklik günlüğü (UI'da gösterilmez; 
 _OLAY_YAZILAN = 0
 ODA = []              # 5. sekme: ekip + ajan ortak konuşma odası (kota korumalı)
 _ODA_SON_ZAMAN = {}   # katla(kim) -> (epoch, metin): spam / tekrar koruması
+_ODA_ETIKET_RX = re.compile(r"(?:^|[\s(])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30})")
+
+
+def _ip_harita_yukle():
+    h = {}
+    for parca in os.environ.get("KHIPU_IP_AD", "").split(","):
+        if "=" not in parca:
+            continue
+        ip, ad = parca.split("=", 1)
+        ip, ad = ip.strip(), " ".join(ad.split())[:30]
+        if ip and ad:
+            h[ip] = ad
+    return h
+
+
+IP_AD_HARITA = _ip_harita_yukle()
+
+
+def istemci_ad(ip):
+    ad = IP_AD_HARITA.get(str(ip or "").strip())
+    return (ad, True) if ad else ("Ekip", False)
 TG_AKTIF = False      # khipu_tg açınca True
 TG_BEKLEYEN = {}      # kart id -> {"z", "tur": yeni|degisti, "tahta"}: Telegram'a bildirilecek tarihler
 
@@ -550,15 +571,27 @@ def oda_dosya_yenile():
 
 def oda_mesaj_ekle(o):
     """Oda'ya mesaj ekler. Ajanlar için kota/döngü/bekleme/tekrar korumalarını zorunlu uygular."""
-    kim = temiz(o.get("kim"), 30, "Gönderen")
+    tur = "insan" if o.get("tur") == "insan" else "ajan"
+    if tur == "insan":
+        ip_ad, tanindi = istemci_ad(o.get("_ip"))
+        if tanindi:
+            kim = ip_ad
+        else:
+            ham_kim = " ".join(str(o.get("kim") or "").split())[:30]
+            kim = ham_kim or "Ekip"
+    else:
+        kim = temiz(o.get("kim"), 30, "Gönderen")
     metin = str(o.get("metin") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     metin = "".join(c for c in metin if c in "\n\t" or ord(c) >= 32)
     if not metin:
         raise Hata("Mesaj boş olamaz")
     if len(metin) > ODA_HARF:
         raise Hata(f"Mesaj en çok {ODA_HARF} harf olabilir ({len(metin)} yazıldı)")
-    tur = "insan" if o.get("tur") == "insan" else "ajan"
-    kime = " ".join(str(o.get("kime") or "").split())[:30]
+    kime = " ".join(str(o.get("kime") or "").split()).lstrip("@")[:30]
+    if not kime:
+        es = _ODA_ETIKET_RX.search(metin)
+        if es:
+            kime = es.group(1)[:30]
     etiket = o.get("etiket") if o.get("etiket") in ODA_ETIKETLER else "bilgi"
     yanit = str(o.get("yanit") or "").strip() or None
     if yanit and not any(m["id"] == yanit for m in ODA):
@@ -2023,6 +2056,10 @@ class Isleyici(BaseHTTPRequestHandler):
                     return self.cevap(200, oda_metin(limit=limit, son_id=son_id, kime=kime, etiket=etiket), "text/plain; charset=utf-8")
                 liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket)
                 return self.cevap(200, {"toplam": toplam, "gosterilen": len(liste), "ayar": D.get("oda_ayar"), "mesajlar": liste})
+        if yol == "/api/kim":
+            ip = self.client_address[0]
+            ad, tanindi = istemci_ad(ip)
+            return self.cevap(200, {"ad": ad, "tanindi": tanindi})
         if yol == "/saglik":
             return self.cevap(200, {"ok": True, "surum": D["surum"]})
         if yol == "/api/akis":
@@ -2150,9 +2187,11 @@ class Isleyici(BaseHTTPRequestHandler):
             o = self.govde()
             if not isinstance(o, dict):
                 raise Hata("JSON nesnesi bekleniyor")
+            ip = self.client_address[0]
             with kilit:
                 if yol == "/api/islem":
-                    sonuc = islem(o)
+                    veri = {**o, "_ip": ip} if o.get("tip") == "oda_yaz" else {k: v for k, v in o.items() if k != "_ip"}
+                    sonuc = islem(veri)
                     degisti()
                     ek = sonuc if isinstance(sonuc, dict) else ({"mesaj": sonuc} if sonuc else {})
                     return self.cevap(200, {"ok": True, "surum": D["surum"], **ek})
@@ -2169,7 +2208,7 @@ class Isleyici(BaseHTTPRequestHandler):
                     degisti()
                     return self.cevap(200, {"ok": True, "surum": D["surum"], **sonuc})
                 if yol == "/api/oda":
-                    sonuc = islem({**o, "tip": "oda_yaz"})
+                    sonuc = islem({**o, "tip": "oda_yaz", "_ip": ip})
                     degisti()
                     return self.cevap(201, {"ok": True, "surum": D["surum"], **sonuc})
             self.cevap(404, {"hata": "yok"})

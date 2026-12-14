@@ -267,78 +267,74 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
   opacity:0;transition:opacity .15s;pointer-events:none;z-index:60;max-width:90vw}
 #bildirim.goster{opacity:1}
 
-/* ---------- oda (insan & ajan ortak sohbeti) ---------- */
-.oda-kap{position:absolute;inset:0;display:grid;grid-template-columns:240px 1fr;background:var(--kagit)}
-.oda-sol{border-right:1px solid var(--cizgi);background:var(--zemin);padding:16px 14px;display:flex;flex-direction:column;gap:14px;overflow-y:auto}
-.oda-bas{display:flex;align-items:baseline;gap:6px;font-family:var(--mono);font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
-.oda-bas .say{margin-left:auto;color:var(--soluk);font-weight:400;font-size:11.5px}
-.oda-kota{border:1px solid var(--cizgi);background:var(--kagit);border-radius:2px;padding:10px 11px;display:flex;flex-direction:column;gap:7px}
-.oda-kota.durdu{border-color:var(--terra);background:var(--terra-acik)}
-.oda-kota-ust{display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px;letter-spacing:.04em;text-transform:uppercase}
-.oda-kota-ust b{font-weight:600}
-.oda-bar{height:4px;background:var(--gri-acik);border-radius:1px;overflow:hidden}
-.oda-bar i{display:block;height:100%;background:var(--arduvaz);transition:width .15s}
-.oda-kota.durdu .oda-bar i{background:var(--terra)}
-.oda-durum{font-size:11.5px;color:var(--soluk);line-height:1.35}
-.oda-kota.durdu .oda-durum{color:var(--terra);font-weight:500}
-.oda-kota .dugme{width:100%;padding:6px 8px;font-size:11px;text-align:center}
-.oda-kota.durdu .dugme{border-color:var(--terra);color:var(--terra);background:var(--kagit)}
-.oda-kota.durdu .dugme:hover{background:var(--terra);color:#fff}
-.oda-altbas{font-family:var(--mono);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--soluk);margin-bottom:6px}
-.oda-filtre{display:flex;flex-wrap:wrap;gap:4px}
-.oda-filtre button{border:1px solid var(--cizgi-koyu);background:var(--kagit);color:var(--soluk);border-radius:2px;padding:4px 8px;
-  font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;cursor:pointer}
-.oda-filtre button:hover{color:var(--yazi);border-color:var(--yazi)}
-.oda-filtre button.on{background:var(--yazi);color:var(--zemin);border-color:var(--yazi)}
-.oda-uyeler{display:flex;flex-wrap:wrap;gap:4px}
-.oda-uye{border:1px solid var(--cizgi);background:var(--kagit);color:var(--yazi);border-radius:2px;padding:3px 7px;
-  font-family:var(--mono);font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
-.oda-uye:hover{border-color:var(--yazi)}
-.oda-uye.ajan{border-left:2px solid var(--arduvaz)}
-.oda-uye.secili{background:var(--yazi);color:var(--zemin);border-color:var(--yazi)}
-.oda-not{margin-top:auto;font-size:11px;line-height:1.45;color:var(--soluk);border-top:1px solid var(--cizgi);padding-top:10px}
-.oda-sag{display:flex;flex-direction:column;min-width:0;min-height:0}
-.oda-akis{flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:10px;min-height:0}
-.oda-bos{margin:auto;text-align:center;max-width:440px;color:var(--soluk);font-size:13.5px;line-height:1.6}
-.oda-bos b{display:block;font-family:var(--mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--yazi);margin-bottom:6px}
-.oda-msj{background:var(--kagit);border:1px solid var(--cizgi);border-left:2px solid var(--yazi);border-radius:2px;padding:10px 12px;
-  display:flex;flex-direction:column;gap:5px}
-.oda-msj.ajan{border-left-color:var(--arduvaz);background:#FAFBFC}
+/* ---------- oda (tam ekran, sade ekip + ajan sohbeti) ---------- */
+#oda-araclar{display:none;align-items:center;gap:10px}
+#oda-araclar.on{display:flex}
+.oda-tur{font-family:var(--mono);font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--soluk)}
+.oda-tur b{color:var(--yazi);font-weight:600}
+.oda-tur.durdu,.oda-tur.durdu b{color:var(--terra)}
+#oda-duraklat.durdu{border-color:var(--terra);color:var(--terra)}
+#oda-duraklat.durdu:hover{background:var(--terra);color:#fff}
+
+#oda-ekran{position:absolute;inset:0;display:none;flex-direction:column;background:var(--kagit);min-height:0}
+#oda-ekran.on{display:flex}
+.oda-akis{flex:1;overflow-y:auto;min-height:0;padding:22px 28px 18px}
+.oda-sutun{max-width:860px;width:100%;margin:0 auto;display:flex;flex-direction:column}
+.oda-bos{margin:auto;padding:48px 16px;text-align:center;max-width:460px;color:var(--soluk);font-size:15px;line-height:1.65}
+.oda-bos b{display:block;font-family:var(--mono);font-size:12.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--yazi);margin-bottom:8px}
+.oda-msj{position:relative;padding:13px 16px 14px 18px;border-bottom:1px solid var(--cizgi);border-left:3px solid transparent;
+  display:flex;flex-direction:column;gap:5px;transition:background .1s}
+.oda-msj:hover{background:var(--zemin)}
+.oda-msj.ajan{border-left-color:var(--arduvaz)}
 .oda-msj.e-karar{border-left-color:var(--yosun)}
 .oda-msj.e-uyari{border-left-color:var(--terra);background:var(--terra-acik)}
-.oda-msj.e-soru{border-left-color:var(--altin)}
-.oda-ust{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-family:var(--mono);font-size:11px}
-.oda-rozet{padding:1px 5px;border-radius:2px;font-size:9.5px;letter-spacing:.05em;text-transform:uppercase;font-weight:600;background:var(--yazi);color:var(--zemin)}
-.oda-msj.ajan .oda-rozet{background:var(--arduvaz)}
-.oda-kim{font-weight:600;color:var(--yazi);font-size:12px}
-.oda-kime{color:var(--arduvaz);font-weight:500}
-.oda-etk{padding:1px 5px;border-radius:2px;font-size:9.5px;letter-spacing:.05em;text-transform:uppercase;border:1px solid var(--cizgi-koyu);color:var(--soluk)}
+.oda-msj.e-uyari:hover{background:#F5E3DC}
+.oda-ust{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.oda-kim{font-size:14px;font-weight:600;color:var(--yazi)}
+.oda-msj.ajan .oda-kim{color:var(--arduvaz)}
+.oda-etiket-tip{font-family:var(--mono);font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--soluk2)}
+.oda-kime{font-family:var(--mono);font-size:12px;color:var(--arduvaz)}
+.oda-etk{font-family:var(--mono);font-size:10px;letter-spacing:.05em;text-transform:uppercase;padding:1px 6px;border-radius:2px;
+  border:1px solid var(--cizgi-koyu);color:var(--soluk)}
 .oda-etk.karar{border-color:var(--yosun);color:var(--yosun)}
 .oda-etk.soru{border-color:var(--altin);color:#8A6414;background:var(--altin-acik)}
 .oda-etk.uyari{border-color:var(--terra);color:var(--terra);background:#fff}
-.oda-saat{margin-left:auto;color:var(--soluk2);font-size:10.5px}
-.oda-aks{display:inline-flex;gap:4px;margin-left:4px}
-.oda-aks button{border:1px solid transparent;background:none;color:var(--soluk);font-family:var(--mono);font-size:10.5px;padding:1px 5px;border-radius:2px;cursor:pointer}
-.oda-aks button:hover{color:var(--yazi);border-color:var(--cizgi-koyu);background:var(--zemin)}
+.oda-saat{font-family:var(--mono);font-size:11.5px;color:var(--soluk2);margin-left:auto}
+.oda-aks{display:inline-flex;gap:2px;margin-left:6px;opacity:0;transition:opacity .12s}
+.oda-msj:hover .oda-aks,.oda-msj:focus-within .oda-aks{opacity:1}
+.oda-aks button{border:1px solid transparent;background:none;color:var(--soluk);font-family:var(--mono);font-size:11px;
+  padding:2px 7px;border-radius:2px;cursor:pointer}
+.oda-aks button:hover{color:var(--yazi);border-color:var(--cizgi-koyu);background:var(--kagit)}
 .oda-aks button.sil:hover{color:var(--terra)}
-.oda-alinti{font-size:12px;color:var(--soluk);border-left:2px solid var(--cizgi-koyu);padding:2px 8px;background:var(--zemin);border-radius:1px;
+.oda-alinti{font-size:13px;color:var(--soluk);border-left:2px solid var(--cizgi-koyu);padding:2px 10px;margin:1px 0 2px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.oda-govde{font-size:14px;line-height:1.48;color:var(--yazi);white-space:pre-wrap;word-break:break-word}
+.oda-govde{font-size:15px;line-height:1.58;color:var(--yazi);white-space:pre-wrap;word-break:break-word}
 .oda-govde a{color:var(--arduvaz);text-decoration:underline;text-underline-offset:2px}
-.oda-yanit-bar{display:flex;align-items:center;gap:8px;padding:6px 16px;border-top:1px solid var(--cizgi);background:var(--altin-acik);
-  font-family:var(--mono);font-size:11px;color:var(--yazi)}
+.oda-govde .oda-mention{color:var(--arduvaz);font-weight:500}
+
+.oda-alt{border-top:1px solid var(--cizgi);background:var(--zemin);padding:12px 28px 16px}
+.oda-alt-ic{position:relative;max-width:860px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:8px}
+.oda-yanit-bar{display:none;align-items:center;gap:8px;padding:6px 12px;border-left:2px solid var(--altin);background:var(--altin-acik);
+  border-radius:2px;font-size:13px;color:var(--yazi)}
+.oda-yanit-bar.acik{display:flex}
 .oda-yanit-bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.oda-yanit-bar button{margin-left:auto;border:none;background:none;cursor:pointer;font-family:var(--mono);font-size:13px;color:var(--soluk)}
+.oda-yanit-bar button{margin-left:auto;border:none;background:none;cursor:pointer;font-family:var(--mono);font-size:15px;color:var(--soluk);padding:0 4px}
 .oda-yanit-bar button:hover{color:var(--terra)}
-.oda-yaz{border-top:1px solid var(--cizgi);background:var(--zemin);padding:10px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:7px}
-.oda-yaz select,.oda-yaz input{border:1px solid var(--cizgi-koyu);background:var(--kagit);color:var(--yazi);border-radius:2px;
-  padding:7px 9px;font-size:13px;font-family:var(--sans);outline:none}
-.oda-yaz select{font-family:var(--mono);font-size:11.5px;max-width:135px}
-.oda-yaz input:focus,.oda-yaz select:focus{border-color:var(--yazi)}
-#oda-kime{width:125px;font-family:var(--mono);font-size:12px}
-#oda-gir{flex:1;min-width:200px}
-#oda-gonder{padding:7px 14px;background:var(--yazi);color:var(--zemin);border-color:var(--yazi)}
+.oda-yaz{display:flex;align-items:flex-end;gap:10px}
+#oda-gir{flex:1;min-width:0;resize:none;border:1px solid var(--cizgi-koyu);background:var(--kagit);color:var(--yazi);border-radius:2px;
+  padding:11px 14px;font-family:var(--sans);font-size:15px;line-height:1.45;outline:none;max-height:132px;overflow-y:auto}
+#oda-gir:focus{border-color:var(--yazi)}
+#oda-gonder{padding:11px 18px;background:var(--yazi);color:var(--zemin);border-color:var(--yazi);font-size:12.5px;flex:none}
 #oda-gonder:hover{opacity:.88}
+
+.oda-etiket-menu{position:absolute;left:0;bottom:calc(100% + 6px);min-width:220px;max-width:340px;max-height:220px;overflow-y:auto;
+  background:var(--kagit);border:1px solid var(--yazi);border-radius:2px;padding:4px;display:none;flex-direction:column;gap:2px;z-index:20}
+.oda-etiket-menu.acik{display:flex}
+.oda-etiket-oge{display:flex;align-items:center;justify-content:space-between;gap:12px;border:none;background:none;text-align:left;
+  padding:7px 10px;border-radius:2px;cursor:pointer;font-size:14px;color:var(--yazi)}
+.oda-etiket-oge.secili,.oda-etiket-oge:hover{background:var(--gri-acik)}
+.oda-etiket-oge .tur{font-family:var(--mono);font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:var(--soluk2)}
+.oda-etiket-oge.ajan .ad{color:var(--arduvaz);font-weight:500}
 
 @media (max-width:1120px){
   .sekme{padding:7px 11px;font-size:12.5px}
@@ -361,15 +357,16 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
   aside{width:auto;border-left:none;border-top:1px solid var(--cizgi);min-height:200px}
   #baglanti.kopuk{position:fixed;top:0;left:0;right:0;z-index:40;padding:6px 16px;background:var(--zemin);border-bottom:1px solid var(--terra)}
   #altbar{position:static}
-  .oda-kap{position:static;grid-template-columns:1fr;height:auto}
-  .oda-sol{border-right:none;border-bottom:1px solid var(--cizgi)}
-  .oda-akis{max-height:440px}
+  #oda-ekran{position:static;min-height:62vh}
+  .oda-akis{padding:14px 16px}
+  .oda-alt{padding:10px 16px 14px}
 }
 @media (hover:none){   /* dokunmatik: üstüne gelme yok, hedefler parmak boyunda */
   .baslik .sil{opacity:1;font-size:19px;padding:6px 10px}
   .kart{padding-right:36px}.kart .x{font-size:18px;padding:6px 10px}
   .dcip button,.dcip a{padding:5px 8px}
   .dosya .x,.sk .x{font-size:17px;padding:6px 9px}
+  .oda-aks{opacity:1}
 }
 </style>
 </head>
@@ -397,10 +394,14 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
     <button class="dugme" id="temizle" title="Bu tahtadaki tüm çizimleri sil (kartlara dokunmaz)">Çizimleri sil</button>
     <span class="ayrac"></span>
   </div>
+  <div id="oda-araclar">
+    <span id="oda-tur" class="oda-tur"></span>
+    <button class="dugme" id="oda-duraklat" title="Oda'daki ajanları duraklat ya da devam ettir">Duraklat</button>
+  </div>
   <button class="dugme" id="geri" title="Son silineni geri getir (Ctrl+Z)">↶ Geri al</button>
 </div>
 <main>
-  <div id="sahne"><div id="tahta"></div></div>
+  <div id="sahne"><div id="tahta"></div><div id="oda-ekran"></div></div>
   <aside>
     <div class="panel-bas"><span>Ajan şeridi</span><span class="ince">// log</span><span id="serit-say"></span></div>
     <div id="serit"></div>
@@ -451,7 +452,14 @@ let surukle = null, ciziyor = null, duzenle = false, yaziAcik = false, bekleyen 
 let tikZaman = null;
 let secili = null; // seçili okun id'si
 let acilacak = null; // yeni yüklenen dosya: açıklama kutusu kendiliğinden açılsın
-let odaFiltre = "hepsi", odaYanit = null, odaSonSayi = 0, odaGecici = {kime: "", etiket: "bilgi"};
+let odaYanit = null, odaSonSayi = 0, odaKuruldu = false, odaBen = {ad: "Ekip", tanindi: false};
+let odaMenu = {acik: false, bas: 0, son: 0, adaylar: [], idx: 0};
+fetch("api/kim").then(r => r.ok ? r.json() : null).then(j => {
+  if (!j || !j.ad) return;
+  odaBen = j;
+  const g = $("#oda-gir");
+  if (g) g.placeholder = odaBen.tanindi ? `${odaBen.ad} olarak yaz… (@ ile etiketle)` : "Oda'ya yaz… (@ ile etiketle)";
+}).catch(() => {});
 
 function el(etiket, ozellik, ...cocuk) {
   const e = document.createElement(etiket);
@@ -491,7 +499,7 @@ function ozel() { return !!(surukle || ciziyor || duzenle || yaziAcik || (basili
 // tahtadaki bir düğmeye basılıyken yeniden çizme: düğme basma ile bırakma arasında değişirse tıklama kaybolur
 let basili = 0;
 document.addEventListener("pointerdown", e => {
-  if (e.button !== 0 || !e.target.closest("#tahta button, #tahta a, #serit button")) return;
+  if (e.button !== 0 || !e.target.closest("#tahta button, #tahta a, #serit button, #oda-ekran button, #oda-ekran a")) return;
   basili = Date.now();
   setTimeout(() => { if (bekleyen && !ozel()) ciz(); }, 1600);
 }, true);
@@ -506,19 +514,6 @@ function ciz() {
   const odak = document.activeElement;
   const kutu = odak && odak.classList.contains("ekle") ? {sutun: odak.dataset.sutun, alan: odak.dataset.alan, s: odak.selectionStart} : null;
   const yazilan = [...tahtaEl.querySelectorAll(".ekle")].filter(i => i.value).map(i => [i.dataset.sutun, i.dataset.alan, i.value]);
-  // Oda sekmesi yazım durumu + kaydırma koruması
-  const odaGir = $("#oda-gir"), odaKimeEl = $("#oda-kime"), odaKimEl = $("#oda-kim"), odaEtkEl = $("#oda-etiket"), odaAkisEl = $(".oda-akis");
-  const odaKor = odaGir ? {
-    metin: odaGir.value,
-    kime: odaKimeEl ? odaKimeEl.value : odaGecici.kime,
-    kim: odaKimEl ? odaKimEl.value : "",
-    etiket: odaEtkEl ? odaEtkEl.value : odaGecici.etiket,
-    odakId: odak && (odak.id === "oda-gir" || odak.id === "oda-kime") ? odak.id : null,
-    s: odak && typeof odak.selectionStart === "number" ? odak.selectionStart : null,
-    e: odak && typeof odak.selectionEnd === "number" ? odak.selectionEnd : null,
-    scroll: odaAkisEl ? odaAkisEl.scrollTop : null,
-    altta: odaAkisEl ? (odaAkisEl.scrollHeight - odaAkisEl.scrollTop - odaAkisEl.clientHeight) < 48 : true
-  } : null;
   // klavyeyle seçili kart ya da dosya yeniden çizimden sonra da seçili kalsın
   const secKart = odak && odak.closest && odak.closest("#tahta .kart"), secDosya = odak && odak.closest && odak.closest("#tahta .dosya");
   // yeniden çizim kaydırmaları sıfırlamasın (uzun listeler, telefonda yana kayan tahta)
@@ -529,35 +524,26 @@ function ciz() {
   ustCiz();
   const t = D.tahtalar[aktif];
   if (window.Tuval) Tuval.goster(t.tuval ? aktif : null);   // karalama: sonsuz tuval (karalama.js)
+  const odaEl = $("#oda-ekran");
+  if (t.odali) {
+    tahtaEl.style.display = "none";
+    odaEl.classList.add("on");
+    olcekle();
+    odaCiz();
+    seritCiz();
+    return;
+  }
+  odaEl.classList.remove("on");
   if (t.tuval) { seritCiz(); return; }
+  tahtaEl.style.display = "";
+  olcekle();
   tahtaEl.replaceChildren();
-  if (t.odali) odaCiz(t);
-  else if (t.dosyali) dosyaCiz(t);
+  if (t.dosyali) dosyaCiz(t);
   else {
     if (t.kartli) kartliCiz(t);
     tahtaEl.append(cizimKatmani(t));
   }
   seritCiz();
-
-  if (t.odali) {
-    const yeniAkis = $(".oda-akis"), yeniGir = $("#oda-gir"), yeniKime = $("#oda-kime"), yeniKim = $("#oda-kim"), yeniEtk = $("#oda-etiket");
-    const sayi = (D.oda || []).length;
-    if (odaKor && yeniGir) {
-      yeniGir.value = odaKor.metin;
-      if (yeniKime) yeniKime.value = odaKor.kime;
-      if (yeniKim && odaKor.kim && [...yeniKim.options].some(o => o.value === odaKor.kim)) yeniKim.value = odaKor.kim;
-      if (yeniEtk) yeniEtk.value = odaKor.etiket;
-      if (odaKor.odakId) {
-        const hedef = $("#" + odaKor.odakId);
-        if (hedef) { hedef.focus({preventScroll: true}); try { if (odaKor.s !== null) hedef.setSelectionRange(odaKor.s, odaKor.e); } catch (e) {} }
-      }
-    }
-    if (yeniAkis) {
-      if (!odaKor || (odaKor.altta && sayi >= odaSonSayi)) yeniAkis.scrollTop = yeniAkis.scrollHeight;
-      else if (odaKor.scroll !== null) yeniAkis.scrollTop = odaKor.scroll;
-    }
-    odaSonSayi = sayi;
-  }
 
   if (kaydirma.size) tahtaEl.querySelectorAll(".liste,.dliste,.dcipler").forEach(l => { const v = kaydirma.get(kaydirAnahtar(l)); if (v) l.scrollTop = v; });
   sahne.scrollLeft = sahneX;
@@ -605,6 +591,21 @@ function ustCiz() {
     return b;
   }));
   $("#cizim-araclari").style.display = t.dosyali || t.tuval || t.odali ? "none" : "";   // karalamanın kendi araç çubuğu var
+  const odaArac = $("#oda-araclar");
+  odaArac.classList.toggle("on", !!t.odali);
+  if (t.odali) {
+    const oa = D.oda_ayar || {duraklatildi: false, ajan_zincir: 0, ajan_tur_sinir: 6};
+    const sinir = Math.max(1, oa.ajan_tur_sinir || 6), zincir = oa.ajan_zincir || 0;
+    const durdu = !!oa.duraklatildi || zincir >= sinir;
+    const turEl = $("#oda-tur"), durBtn = $("#oda-duraklat");
+    turEl.classList.toggle("durdu", durdu);
+    turEl.replaceChildren(
+      document.createTextNode(oa.duraklatildi ? "Ajanlar duraklatıldı · " : zincir >= sinir ? "Tur sınırı doldu · " : "Ajan turu: "),
+      el("b", {text: `${zincir}/${sinir}`}));
+    durBtn.classList.toggle("durdu", durdu);
+    durBtn.textContent = durdu ? "▶ Devam ettir" : "⏸ Duraklat";
+    durBtn.onclick = () => gonder({tip: "oda_duraklat", duraklatildi: !durdu});
+  }
   const sutunlu = t.kartli || t.dosyali, yer = sutunlu && t.sutunlar.length < D.sinir.sutun_max;
   $("#yeni-sutun").style.display = $("#yeni-sutun-ayrac").style.display = sutunlu ? "" : "none";
   $("#yeni-sutun").disabled = !yer;
@@ -612,6 +613,7 @@ function ustCiz() {
   const sira = SEKMELER.findIndex(s => s[0] === aktif) + 1;
   $("#yol").replaceChildren(document.createTextNode(`KHIPU / ${iki(sira)} / `), el("b", {text: t.ad}));
   telemetri();
+  $("#geri").style.display = t.odali ? "none" : "";
   $("#geri").disabled = !D.cop_sayisi;
   if (t.dosyali || t.tuval || t.odali) return;   // tuval/oda sekmesi öbür sekmelerin çizim aracına dokunmaz
   if (!t.kartli && mod === "kart") mod = "kalem";
@@ -824,187 +826,192 @@ function aciklamaDuzenle(dEl) {
   inp.addEventListener("blur", () => kapat(true));
 }
 
-/* ---------- oda: ekip + ajan ortak iletişim odası ---------- */
+/* ---------- oda: tam ekran, sade ekip + ajan sohbeti ---------- */
 function odaMetinParcalari(metin) {
   const parcalar = [];
-  const rx = /https?:\/\/[^\s<>"']+/g;
+  const rx = /(https?:\/\/[^\s<>"']+)|((?:^|[\s(])@[A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30})/g;
   let son = 0, m;
   while ((m = rx.exec(metin)) !== null) {
     if (m.index > son) parcalar.push(document.createTextNode(metin.slice(son, m.index)));
-    const raw = m[0].replace(/[.,;:!?)}\]]+$/, "");
-    const kalan = m[0].slice(raw.length);
-    const href = guvenliUrl(raw);
-    if (href) parcalar.push(el("a", {href, target: "_blank", rel: "noopener noreferrer", text: raw}));
-    else parcalar.push(document.createTextNode(raw));
-    if (kalan) parcalar.push(document.createTextNode(kalan));
+    if (m[1]) {
+      const raw = m[1].replace(/[.,;:!?)}\]]+$/, "");
+      const kalan = m[1].slice(raw.length);
+      const href = guvenliUrl(raw);
+      if (href) parcalar.push(el("a", {href, target: "_blank", rel: "noopener noreferrer", text: raw}));
+      else parcalar.push(document.createTextNode(raw));
+      if (kalan) parcalar.push(document.createTextNode(kalan));
+    } else if (m[2]) {
+      const idx = m[2].indexOf("@");
+      if (idx > 0) parcalar.push(document.createTextNode(m[2].slice(0, idx)));
+      parcalar.push(el("span", {class: "oda-mention", text: m[2].slice(idx)}));
+    }
     son = m.index + m[0].length;
   }
   if (son < metin.length) parcalar.push(document.createTextNode(metin.slice(son)));
   return parcalar;
 }
 
-function odaCiz() {
-  const mesajlar = D.oda || [];
-  const ayar = D.oda_ayar || {duraklatildi: false, ajan_zincir: 0, ajan_tur_sinir: 6};
-  const sinir = Math.max(1, ayar.ajan_tur_sinir || 6);
-  const zincir = ayar.ajan_zincir || 0;
-  const durdu = !!ayar.duraklatildi || zincir >= sinir;
-  const yuzde = Math.min(100, Math.round((zincir / sinir) * 100));
-
-  // katılımcılar: mesaj gönderenler + görev sütunundaki ekip üyeleri
-  const ekipUyeleri = ((D.tahtalar.gorev && D.tahtalar.gorev.sutunlar) || [])
-    .map(s => s.ad).filter(a => !["ortak", "ajanlar"].includes(a.toLocaleLowerCase("tr")));
-  const katilimci = new Map();
-  for (const ad of ekipUyeleri) katilimci.set(ad.toLocaleLowerCase("tr"), {ad, ajan: false});
-  for (const m of mesajlar) {
-    const k = m.kim.toLocaleLowerCase("tr");
-    katilimci.set(k, {ad: m.kim, ajan: m.tur === "ajan"});
+function odaKatilimcilar() {
+  const liste = new Map();
+  liste.set("hermes", {ad: "Hermes", ajan: true});
+  for (const m of (D && D.oda) || []) {
+    if (m.tur === "ajan") liste.set(m.kim.toLocaleLowerCase("tr"), {ad: m.kim, ajan: true});
   }
-  if (![...katilimci.values()].some(x => x.ajan)) katilimci.set("hermes", {ad: "Hermes", ajan: true});
+  const ekip = ((D && D.tahtalar.gorev && D.tahtalar.gorev.sutunlar) || [])
+    .map(s => s.ad).filter(a => !["ortak", "ajanlar"].includes(a.toLocaleLowerCase("tr")));
+  for (const ad of ekip) {
+    const k = ad.toLocaleLowerCase("tr");
+    if (!liste.has(k)) liste.set(k, {ad, ajan: false});
+  }
+  for (const m of (D && D.oda) || []) {
+    const k = m.kim.toLocaleLowerCase("tr");
+    if (m.tur !== "ajan" && k !== "ekip" && !liste.has(k)) liste.set(k, {ad: m.kim, ajan: false});
+  }
+  return [...liste.values()];
+}
 
-  const durumMetni = ayar.duraklatildi
-    ? "Ajanlar manuel duraklatıldı. Ekip üyeleri yazmaya devam edebilir."
-    : zincir >= sinir
-      ? `Üst üste ${sinir} ajan turu doldu. Bir ekip üyesi yazana ya da Devam ettir'e basana kadar ajanlar durdu.`
-      : "Ajanlar aktif. Kota koruması açık.";
+function odaMenuKapat() {
+  odaMenu.acik = false;
+  const m = $("#oda-etiket-menu");
+  if (m) m.classList.remove("acik");
+}
 
-  const sol = el("div", {class: "oda-sol"},
-    el("div", {class: "oda-bas"},
-      el("span", {text: "05 // Oda"}),
-      el("span", {class: "say", text: `${D.oda_toplam || mesajlar.length} mesaj`})),
-    el("div", {class: "oda-kota" + (durdu ? " durdu" : "")},
-      el("div", {class: "oda-kota-ust"},
-        el("span", {text: "Ajan turu"}),
-        el("b", {text: `${zincir} / ${sinir}`})),
-      el("div", {class: "oda-bar"}, el("i", {style: `width:${yuzde}%`})),
-      el("div", {class: "oda-durum", text: durumMetni}),
-      el("button", {
-        class: "dugme",
-        text: durdu ? "▶ Devam ettir" : "⏸ Ajanları duraklat",
-        onclick: () => gonder({tip: "oda_duraklat", duraklatildi: !durdu})
-      })),
-    el("div", null,
-      el("div", {class: "oda-altbas", text: "Filtre"}),
-      el("div", {class: "oda-filtre"},
-        ...[["hepsi", "Tümü"], ["karar", "Karar"], ["soru", "Soru"], ["uyari", "Uyarı"], ["ajan", "Ajan"]].map(([k, ad]) =>
-          el("button", {class: odaFiltre === k ? "on" : "", text: ad, onclick: () => { odaFiltre = k; ciz(); }})))),
-    el("div", null,
-      el("div", {class: "oda-altbas", text: "Katılımcılar (tıkla: @kime)"}),
-      el("div", {class: "oda-uyeler"},
-        ...[...katilimci.values()].map(u => {
-          const seciliMi = odaGecici.kime.toLocaleLowerCase("tr") === u.ad.toLocaleLowerCase("tr");
-          return el("button", {
-            class: "oda-uye" + (u.ajan ? " ajan" : "") + (seciliMi ? " secili" : ""),
-            title: u.ajan ? "Ajan — tıklayınca @kime alanına yazılır" : "Ekip — tıklayınca @kime alanına yazılır",
-            text: (u.ajan ? "◈ " : "") + u.ad,
-            onclick: () => {
-              const inp = $("#oda-kime");
-              odaGecici.kime = seciliMi ? "" : u.ad;
-              if (inp) inp.value = odaGecici.kime;
-              ciz();
-              const g = $("#oda-gir"); if (g) g.focus();
-            }
-          });
-        }))),
-    el("div", {class: "oda-not", text: "Ekip üyesi yazdığında ajan tur sayacı sıfırlanır. Uzun tartışmalar yerine karar, soru ve teslim notları için kullanın."}));
+function odaMenuSec(ad) {
+  const inp = $("#oda-gir");
+  if (!inp) return;
+  const once = inp.value.slice(0, odaMenu.bas), sonra = inp.value.slice(odaMenu.son);
+  const ek = "@" + ad + " ";
+  inp.value = once + ek + sonra;
+  const pos = once.length + ek.length;
+  inp.focus();
+  try { inp.setSelectionRange(pos, pos); } catch (e) {}
+  odaMenuKapat();
+  odaBoyutla(inp);
+}
 
-  const gorunen = mesajlar.filter(m => {
-    if (odaFiltre === "hepsi") return true;
-    if (odaFiltre === "ajan") return m.tur === "ajan";
-    return m.etiket === odaFiltre;
+function odaMenuGuncelle() {
+  const inp = $("#oda-gir"), menu = $("#oda-etiket-menu");
+  if (!inp || !menu) return;
+  const pos = inp.selectionStart || 0;
+  const sol = inp.value.slice(0, pos);
+  const es = /(?:^|[\s(])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]*)$/.exec(sol);
+  if (!es) return odaMenuKapat();
+  const aranan = es[1].toLocaleLowerCase("tr");
+  const adaylar = odaKatilimcilar().filter(u => !aranan || u.ad.toLocaleLowerCase("tr").includes(aranan));
+  if (!adaylar.length) return odaMenuKapat();
+  odaMenu = {acik: true, bas: pos - es[1].length - 1, son: pos, adaylar, idx: Math.min(odaMenu.idx, adaylar.length - 1)};
+  menu.replaceChildren(...adaylar.map((u, i) => el("button", {
+    type: "button",
+    class: "oda-etiket-oge" + (u.ajan ? " ajan" : "") + (i === odaMenu.idx ? " secili" : ""),
+    onmousedown: e => { e.preventDefault(); odaMenuSec(u.ad); }
+  }, el("span", {class: "ad", text: "@" + u.ad}), el("span", {class: "tur", text: u.ajan ? "ajan" : "ekip"}))));
+  menu.classList.add("acik");
+}
+
+function odaBoyutla(inp) {
+  inp.style.height = "auto";
+  inp.style.height = Math.min(132, Math.max(44, inp.scrollHeight)) + "px";
+}
+
+function odaYanitCiz() {
+  const bar = $("#oda-yanit-bar");
+  if (!bar) return;
+  const ref = odaYanit ? ((D && D.oda) || []).find(m => m.id === odaYanit) : null;
+  if (!ref) { odaYanit = null; bar.classList.remove("acik"); bar.replaceChildren(); return; }
+  bar.classList.add("acik");
+  bar.replaceChildren(
+    el("span", {text: `Yanıt: ${ref.kim} — ${ref.metin.replace(/\s+/g, " ").slice(0, 90)}`}),
+    el("button", {type: "button", text: "×", title: "İptal (Esc)", onclick: () => { odaYanit = null; odaYanitCiz(); }}));
+}
+
+function odaKabukKur() {
+  if (odaKuruldu) return;
+  odaKuruldu = true;
+  const kap = $("#oda-ekran");
+  const akis = el("div", {class: "oda-akis", id: "oda-akis"}, el("div", {class: "oda-sutun", id: "oda-sutun"}));
+  const menu = el("div", {class: "oda-etiket-menu", id: "oda-etiket-menu"});
+  const yanitBar = el("div", {class: "oda-yanit-bar", id: "oda-yanit-bar"});
+  const inp = el("textarea", {
+    id: "oda-gir", rows: "1", maxlength: 1200,
+    placeholder: odaBen.tanindi ? `${odaBen.ad} olarak yaz… (@ ile etiketle)` : "Oda'ya yaz… (@ ile etiketle)"
   });
+  const yolla = async () => {
+    const metin = inp.value.trim();
+    if (!metin) return;
+    const yanit = odaYanit;
+    const ref = yanit ? ((D && D.oda) || []).find(m => m.id === yanit) : null;
+    inp.value = "";
+    odaBoyutla(inp);
+    odaMenuKapat();
+    odaYanit = null;
+    odaYanitCiz();
+    const govde = {tip: "oda_yaz", tur: "insan", metin, yanit};
+    if (ref && !/@[A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30}/.test(metin)) govde.kime = ref.kim;
+    const r = await gonder(govde);
+    if (!r) { inp.value = metin; odaBoyutla(inp); odaYanit = yanit; odaYanitCiz(); }
+  };
+  inp.addEventListener("input", () => { odaBoyutla(inp); odaMenuGuncelle(); });
+  inp.addEventListener("click", odaMenuGuncelle);
+  inp.addEventListener("blur", () => setTimeout(odaMenuKapat, 120));
+  inp.addEventListener("keydown", e => {
+    if (odaMenu.acik) {
+      if (e.key === "ArrowDown") { e.preventDefault(); odaMenu.idx = (odaMenu.idx + 1) % odaMenu.adaylar.length; return odaMenuGuncelle(); }
+      if (e.key === "ArrowUp") { e.preventDefault(); odaMenu.idx = (odaMenu.idx - 1 + odaMenu.adaylar.length) % odaMenu.adaylar.length; return odaMenuGuncelle(); }
+      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); return odaMenuSec(odaMenu.adaylar[odaMenu.idx].ad); }
+      if (e.key === "Escape") { e.preventDefault(); return odaMenuKapat(); }
+    }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); yolla(); }
+    if (e.key === "Escape") { if (odaYanit) { odaYanit = null; odaYanitCiz(); } else inp.blur(); }
+  });
+  const alt = el("div", {class: "oda-alt"},
+    el("div", {class: "oda-alt-ic"}, menu, yanitBar,
+      el("div", {class: "oda-yaz"}, inp,
+        el("button", {type: "button", id: "oda-gonder", class: "dugme", text: "Gönder", onclick: yolla}))));
+  kap.replaceChildren(akis, alt);
+}
+
+function odaCiz() {
+  odaKabukKur();
+  const akis = $("#oda-akis"), sutun = $("#oda-sutun"), inp = $("#oda-gir");
+  if (inp && D.sinir && D.sinir.oda_harf) inp.maxLength = D.sinir.oda_harf;
+  const mesajlar = D.oda || [];
+  const altta = !odaSonSayi || (akis.scrollHeight - akis.scrollTop - akis.clientHeight) < 56;
   const byId = new Map(mesajlar.map(m => [m.id, m]));
-  const akis = el("div", {class: "oda-akis"});
-  if (!gorunen.length) {
-    akis.append(el("div", {class: "oda-bos"},
-      el("b", {text: odaFiltre === "hepsi" ? "Oda henüz boş" : "Bu filtrede mesaj yok"}),
-      document.createTextNode(odaFiltre === "hepsi"
-        ? "Ekip üyeleri ve bağlı ajanlar (Hermes, yerel ajanlar) burada kısa not, soru ve karar paylaşır. İlk mesajı aşağıdan bırakabilirsin."
-        : "Başka bir filtre seç ya da Tümü'ne dön.")));
+
+  if (!mesajlar.length) {
+    sutun.replaceChildren(el("div", {class: "oda-bos"},
+      el("b", {text: "Oda henüz boş"}),
+      document.createTextNode("Ekip ve bağlı ajanlar (Hermes, yerel ajanlar) burada konuşur. Birine seslenmek için @ yazman yeterli.")));
   } else {
-    for (const m of gorunen) {
+    sutun.replaceChildren(...mesajlar.map(m => {
       const ref = m.yanit ? byId.get(m.yanit) : null;
       const etkAd = {karar: "Karar", soru: "Soru", uyari: "Uyarı"}[m.etiket];
-      akis.append(el("div", {class: `oda-msj ${m.tur === "ajan" ? "ajan" : "insan"} e-${m.etiket || "bilgi"}`, "data-oid": m.id},
+      const kimeMetinde = m.kime && m.metin.toLocaleLowerCase("tr").includes("@" + m.kime.toLocaleLowerCase("tr"));
+      return el("div", {class: `oda-msj ${m.tur === "ajan" ? "ajan" : "insan"} e-${m.etiket || "bilgi"}`, "data-oid": m.id},
         el("div", {class: "oda-ust"},
-          el("span", {class: "oda-rozet", text: m.tur === "ajan" ? "AJAN" : "EKİP"}),
           el("span", {class: "oda-kim", text: m.kim}),
-          m.kime ? el("span", {class: "oda-kime", text: "→ @" + m.kime}) : null,
+          m.tur === "ajan" ? el("span", {class: "oda-etiket-tip", text: "ajan"}) : null,
+          m.kime && !kimeMetinde ? el("span", {class: "oda-kime", text: "→ @" + m.kime}) : null,
           etkAd ? el("span", {class: "oda-etk " + m.etiket, text: etkAd}) : null,
           el("span", {class: "oda-saat", text: m.saat || ""}),
           el("span", {class: "oda-aks"},
-            el("button", {text: "Yanıtla", title: "Bu mesajı yanıtla", onclick: () => {
+            el("button", {type: "button", text: "Yanıtla", title: "Bu mesajı yanıtla", onclick: () => {
               odaYanit = m.id;
-              odaGecici.kime = m.kim;
-              ciz();
-              const g = $("#oda-gir"); if (g) g.focus();
+              odaYanitCiz();
+              if (inp) inp.focus();
             }}),
-            el("button", {text: "→ Kart", title: "Bu mesajı Kim ne yapıyor → Ajanlar sütununa kart yap", onclick: async () => {
+            el("button", {type: "button", text: "→ Kart", title: "Kim ne yapıyor → Ajanlar sütununa kart yap", onclick: async () => {
               const r = await gonder({tip: "oda_karta_cevir", id: m.id});
               if (r && r.mesaj) bildir(r.mesaj);
             }}),
-            el("button", {class: "sil", text: "×", title: "Mesajı sil", onclick: () => gonder({tip: "oda_sil", id: m.id})}))),
-        ref ? el("div", {class: "oda-alinti", text: `↳ @${ref.kim}: ${ref.metin.replace(/\s+/g, " ").slice(0, 95)}`}) : null,
-        el("div", {class: "oda-govde"}, ...odaMetinParcalari(m.metin))));
-    }
+            el("button", {type: "button", class: "sil", text: "×", title: "Sil", onclick: () => gonder({tip: "oda_sil", id: m.id})}))),
+        ref ? el("div", {class: "oda-alinti", text: `↳ ${ref.kim}: ${ref.metin.replace(/\s+/g, " ").slice(0, 100)}`}) : null,
+        el("div", {class: "oda-govde"}, ...odaMetinParcalari(m.metin)));
+    }));
   }
-
-  const yanitRef = odaYanit ? byId.get(odaYanit) : null;
-  if (odaYanit && !yanitRef) odaYanit = null;
-  const yanitBar = yanitRef ? el("div", {class: "oda-yanit-bar"},
-    el("span", {text: `Yanıtlanıyor → @${yanitRef.kim}: ${yanitRef.metin.replace(/\s+/g, " ").slice(0, 80)}`}),
-    el("button", {text: "×", title: "Yanıtı iptal et (Esc)", onclick: () => { odaYanit = null; ciz(); }})) : null;
-
-  const kimSecenekler = [...new Set([...ekipUyeleri, "Ekip"])];
-  const kayitliKim = hafizaOku("pano.oda.kim", kimSecenekler[0] || "Ekip");
-  if (kayitliKim && !kimSecenekler.includes(kayitliKim)) kimSecenekler.push(kayitliKim);
-  const kimSel = el("select", {id: "oda-kim", title: "Gönderen (ekip üyesi)", onchange: e => hafizaYaz("pano.oda.kim", e.target.value)},
-    ...kimSecenekler.map(ad => el("option", {value: ad, text: ad})));
-  kimSel.value = kayitliKim;
-
-  const kimeInp = el("input", {
-    id: "oda-kime", value: odaGecici.kime, maxlength: 30, placeholder: "@kime (opsiyonel)",
-    oninput: e => { odaGecici.kime = e.target.value; }
-  });
-  const etkSel = el("select", {
-    id: "oda-etiket", title: "Mesaj etiketi",
-    onchange: e => { odaGecici.etiket = e.target.value; }
-  },
-    el("option", {value: "bilgi", text: "Bilgi"}),
-    el("option", {value: "soru", text: "Soru"}),
-    el("option", {value: "karar", text: "Karar"}),
-    el("option", {value: "uyari", text: "Uyarı"}));
-  etkSel.value = odaGecici.etiket;
-
-  const mesajInp = el("input", {
-    id: "oda-gir", maxlength: (D.sinir && D.sinir.oda_harf) || 1200,
-    placeholder: "Oda'ya yaz… (Enter gönder · Esc yanıtı iptal)"
-  });
-  const yolla = async () => {
-    const metin = mesajInp.value.trim();
-    if (!metin) return;
-    const kim = kimSel.value || "Ekip";
-    hafizaYaz("pano.oda.kim", kim);
-    const kime = kimeInp.value.trim().replace(/^@+/, "");
-    const etiket = etkSel.value || "bilgi";
-    const yanit = odaYanit;
-    mesajInp.value = "";
-    odaYanit = null;
-    const r = await gonder({tip: "oda_yaz", kim, tur: "insan", kime, etiket, yanit, metin});
-    if (!r) { mesajInp.value = metin; odaYanit = yanit; }
-    else { odaGecici.kime = ""; odaGecici.etiket = "bilgi"; }
-  };
-  mesajInp.addEventListener("keydown", e => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); yolla(); }
-    if (e.key === "Escape") { if (odaYanit) { odaYanit = null; ciz(); } else mesajInp.blur(); }
-  });
-
-  const yazBar = el("div", {class: "oda-yaz"},
-    kimSel, kimeInp, etkSel, mesajInp,
-    el("button", {id: "oda-gonder", class: "dugme", text: "Gönder", onclick: yolla}));
-
-  const sag = el("div", {class: "oda-sag"}, akis, yanitBar, yazBar);
-  tahtaEl.append(el("div", {class: "oda-kap"}, sol, sag));
+  odaYanitCiz();
+  if (altta && mesajlar.length >= odaSonSayi) akis.scrollTop = akis.scrollHeight;
+  odaSonSayi = mesajlar.length;
 }
 
 function dosyaSec(sid) {
@@ -1143,6 +1150,7 @@ function seritCiz() {
 /* ---------- ölçek ---------- */
 function olcekle() {
   const dar = innerWidth <= 760;
+  if (D && D.tahtalar[aktif] && D.tahtalar[aktif].odali) { sahne.style.height = ""; return; }
   const w = sahne.clientWidth - 24;
   let h;
   // dar ekranda tahta okunur boyda kalır (en az %66), yana kaydırılarak gezilir

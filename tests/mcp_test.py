@@ -26,7 +26,7 @@ def main():
     media_dir = tempfile.mkdtemp(prefix="khipu-media-test-")
     env = dict(os.environ, PANO_VERI=veri, PANO_PORT=str(port), PANO_ADRES="127.0.0.1",
                PYTHONUTF8="1", KHIPU_KISILER="Ali,Ayşe,Can", KHIPU_EKIP="TEST", TELEGRAM_CHAT_ID="",
-               KHIPU_ODA_BEKLE="0")
+               KHIPU_ODA_BEKLE="0", KHIPU_IP_AD="127.0.0.1=Ayşe")
     sv = subprocess.Popen([sys.executable, "-u", os.path.join(KOK, "app.py")], cwd=KOK, env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     mcp = None
@@ -171,18 +171,22 @@ def main():
         r = rpc(25, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "7. tur engellenmeli"}})
         assert r["result"]["isError"] and "kota" in r["result"]["content"][0]["text"].lower(), r
 
-        # İnsan mesajı sayacı sıfırlamalı
-        insan_res = islem_post({"tip": "oda_yaz", "kim": "Ali", "tur": "insan", "metin": "Devam edebilirsiniz", "etiket": "karar"})
+        # İnsan mesajı IP'den otomatik ad (127.0.0.1=Ayşe) + @Hermes inline çıkarımı + sayacı sıfırlama
+        kim_res = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/kim", timeout=5).read().decode("utf-8"))
+        assert kim_res == {"ad": "Ayşe", "tanindi": True}, kim_res
+        insan_res = islem_post({"tip": "oda_yaz", "tur": "insan", "metin": "@Hermes devam edebilirsiniz", "etiket": "karar"})
         assert insan_res.get("ajan_zincir") == 0, insan_res
-        r = rpc(26, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Sayaç sıfırlandı, devam ediyorum", "yanit": oid1}})
+        r = rpc(26, "tools/call", {"name": "khipu_oda_oku", "arguments": {"kime": "Hermes"}})
+        assert not r["result"]["isError"] and "Ayşe" in r["result"]["content"][0]["text"], r
+        r = rpc(27, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Sayaç sıfırlandı, devam ediyorum", "yanit": oid1}})
         assert not r["result"]["isError"] and "kalan ajan turu: 5" in r["result"]["content"][0]["text"], r
 
         # Manuel duraklatma ajanları kesmeli, devam ettir açmalı
         islem_post({"tip": "oda_duraklat", "duraklatildi": True})
-        r = rpc(27, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Duraklatılmışken gitmemeli"}})
+        r = rpc(28, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Duraklatılmışken gitmemeli"}})
         assert r["result"]["isError"] and "duraklatıldı" in r["result"]["content"][0]["text"].lower(), r
         islem_post({"tip": "oda_duraklat", "duraklatildi": False})
-        r = rpc(28, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Tekrar aktif"}})
+        r = rpc(29, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Tekrar aktif"}})
         assert not r["result"]["isError"], r
 
         # Oda mesajını karta çevir -> Ajanlar sütununa kart düşmeli
@@ -190,7 +194,7 @@ def main():
         assert kart_res.get("sutun_ad") == "Ajanlar", kart_res
 
         # /api/metin özeti + oda.jsonl kalıcılığı
-        r = rpc(29, "tools/call", {"name": "khipu_oku", "arguments": {}})
+        r = rpc(30, "tools/call", {"name": "khipu_oku", "arguments": {}})
         metin_son = r["result"]["content"][0]["text"]
         assert "## Oda" in metin_son and "Tekrar aktif" in metin_son, metin_son
         assert os.path.exists(os.path.join(veri, "oda.jsonl")), "oda.jsonl oluşmadı"

@@ -59,6 +59,7 @@ Docker ile: `compose.example.yml`.
 | `KHIPU_EKIP` | `EKİP` | Başlıkta görünen ekip adı |
 | `TELEGRAM_CHAT_ID` | — | Telegram grubu; jeton `/gizli/telegram_token` dosyasında |
 | `KHIPU_ADRES` | `http://localhost:3003` | Telegram mesajlarındaki bağlantı |
+| `KHIPU_IP_AD` | — | İsteğe bağlı `ip=Ad,ip2=Ad2` eşlemesi (Oda'da göndereni IP'den otomatik tanır; tanımsızsa `Ekip`) |
 
 **Güvenlik:** giriş/parola yoktur. Yalnız özel ağa (ör. Tailscale, VPN) bağlayın, internete açmayın.
 
