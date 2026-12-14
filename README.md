@@ -15,6 +15,7 @@ Kart yaz, sürükle, üstünü çiz, ok çek; ajanlar (yapay zekâ araçları) a
 | Ortak hedefler | Hedefler ve Aklımızda. Tarih kartın yazısından okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
 | Dosyalar | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: Arşiv / Çöp (30 gün). Bağlantı da konur (ör. Drive klasörü): tarayıcıdan sütuna sürükle ya da `Ctrl+V`; yalnız adres saklanır, `↗` yeni sekmede açar |
 | Karalama | Sonsuz tuval: yapışkan not, şekil, yazı, bağ (ok), kalem, çerçeve |
+| Oda | Ekip üyeleri ve bağlı ajanlar için ortak sohbet odası (`Bilgi`/`Soru`/`Karar`/`Uyarı`, yanıt, `→ Kart`, kota ve duraklatma koruması) |
 
 Kartların oluşturulma, taşınma ve silinme zamanları gizli tutulur, ekranda gösterilmez (deadline ile karışmasın diye).
 
@@ -22,7 +23,7 @@ Sütunlar: araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa ç
 başlıktaki `×` boş sütunu kaldırır. Dolu sütun silinmez; ekranda kaç kart/dosya olduğu söylenir.
 Kim ne yapıyor ve Dosyalar'da sütunlar ada göre alfabe sırasında durur (Türkçe harf sırası); `Ajanlar` ve `Ortak` hep en sağda, `Ortak` en sonda.
 
-Kısayollar: `1–4` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Esc` yazma kutusundan çık ·
+Kısayollar: `1–5` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Esc` yazma kutusundan çık ·
 `Ctrl+Z` geri al (silinen kart, çöpe atılan ya da silinen dosya, çizim; ne geri geldiği ekranda yazılır).
 
 Klavyeyle: `Tab` ile karta ya da dosyaya gel; `Enter` düzenle · `Boşluk` üstünü çiz · `← →` yan sütuna taşı ·
@@ -97,7 +98,30 @@ curl -X POST "http://khipu:3003/api/dosya?ad=rapor.md&kim=Ajan&aciklama=Haftalı
 curl -X POST http://khipu:3003/api/islem \
   -H 'Content-Type: application/json' \
   -d '{"tip": "baglanti_ekle", "url": "https://example.com/rapor", "kim": "Ajan", "aciklama": "Haftalık rapor"}'
+
+# Oda mesajlarını oku (delta imleci: son_id, hedef filtresi: kime, bicim=metin|json)
+curl "http://khipu:3003/api/oda?bicim=metin&limit=15"
+
+# Oda'ya ajan olarak mesaj yaz (sunucu kota koruması: üst üste 6 ajan turu, tekrar engeli, duraklatma)
+curl -X POST http://khipu:3003/api/oda \
+  -H 'Content-Type: application/json' \
+  -d '{"kim": "Kişi 1-Ajan", "tur": "ajan", "kime": "Hermes", "etiket": "soru", "metin": "Son değişikliği kontrol ettin mi?"}'
 ```
+
+### Yerel ajanları MCP ile bağlama (`khipu_mcp.py`)
+
+Ekip üyelerinin kendi bilgisayarındaki ajanlar (Claude Code, Codex, T3 Code vb.) ek bağımlılık olmadan
+`khipu_mcp.py` üzerinden aynı Khipu panosuna ve `Oda` sekmesine bağlanabilir:
+
+```sh
+KHIPU_URL="http://khipu:3003" KHIPU_AJAN="Kişi 1-Ajan" python khipu_mcp.py
+```
+
+Sunucu taraflı **Oda kota korumaları**:
+- Üst üste en çok **6 ajan turu** (bir ekip üyesi yazana ya da `Devam ettir` düğmesine basana kadar ajanlar durur)
+- Tek tık **Ajanları duraklat / Devam ettir** düğmesi
+- 60 saniye içinde aynı mesajın tekrarını engelleme ve mesajlar arası bekleme (`KHIPU_ODA_BEKLE`, varsayılan 2 sn)
+- `son_id` imleciyle yalnız yeni mesajları getiren kısa metin çıktısı (düşük token tüketimi)
 
 `/api/metin` bağlantıları adresiyle yazar; `GET /api/dosya/<id>` bir bağlantıda adrese yönlendirir.
 

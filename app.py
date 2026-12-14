@@ -32,6 +32,13 @@ DOSYA = os.path.join(VERI, "pano.json")
 GUNLUK = os.path.join(VERI, "gunluk")
 OLAY_DOSYA = os.path.join(VERI, "olaylar.jsonl")
 OLAY_MAX = 5000
+ODA_DOSYA = os.path.join(VERI, "oda.jsonl")
+ODA_MAX = 2000
+ODA_EKRAN = 80
+ODA_HARF = 1200
+ODA_AJAN_TUR_MAX = 6
+ODA_AJAN_BEKLE = float(os.environ.get("KHIPU_ODA_BEKLE", "2"))
+ODA_ETIKETLER = ("bilgi", "soru", "karar", "uyari")
 TZ = datetime.timezone(datetime.timedelta(hours=3))
 
 SUTUN_KAP = 6          # tahta gibi: sütun dolunca bir şey silinir
@@ -71,6 +78,8 @@ dinleyiciler = set()
 kirli = threading.Event()
 OLAYLAR = []          # arka plan değişiklik günlüğü (UI'da gösterilmez; ajanlar /api/degisiklikler ile okur)
 _OLAY_YAZILAN = 0
+ODA = []              # 5. sekme: ekip + ajan ortak konuşma odası (kota korumalı)
+_ODA_SON_ZAMAN = {}   # katla(kim) -> (epoch, metin): spam / tekrar koruması
 TG_AKTIF = False      # khipu_tg açınca True
 TG_BEKLEYEN = {}      # kart id -> {"z", "tur": yeni|degisti, "tahta"}: Telegram'a bildirilecek tarihler
 
@@ -227,12 +236,18 @@ def bos_durum():
             "karalama": {"ad": "Karalama", "kartli": False,
                          "sutunlar": [], "kartlar": [], "cizimler": []},
             "dosya": dosya_tahtasi_bos(),
+            "oda": oda_tahtasi_bos(),
         },
         "serit": [],
         "arsiv": [],
         "cop": [],
         "gocler": ["ortak"],
+        "oda_ayar": {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX},
     }
+
+
+def oda_tahtasi_bos():
+    return {"ad": "Oda", "kartli": False, "odali": True, "sutunlar": [], "kartlar": [], "cizimler": []}
 
 
 def dosya_tahtasi_bos():
@@ -473,6 +488,12 @@ def gocur(d):
         gocler.append("ortak")
     if "dosya" not in tt:
         tt["dosya"] = dosya_tahtasi_bos()
+    if "oda" not in tt:
+        tt["oda"] = oda_tahtasi_bos()
+    oa = d.setdefault("oda_ayar", {})
+    oa.setdefault("duraklatildi", False)
+    oa.setdefault("ajan_zincir", 0)
+    oa.setdefault("ajan_tur_sinir", ODA_AJAN_TUR_MAX)
     for t in tt.values():
         for k in t["kartlar"]:
             if k.get("tarih") and "tson" not in k:
@@ -495,8 +516,151 @@ def yukle():
     return d
 
 
+def oda_yukle():
+    ODA.clear()
+    if not os.path.exists(ODA_DOSYA):
+        return
+    try:
+        with open(ODA_DOSYA, encoding="utf-8") as f:
+            for satir in f:
+                satir = satir.strip()
+                if not satir:
+                    continue
+                try:
+                    ODA.append(json.loads(satir))
+                except ValueError:
+                    pass
+        if len(ODA) > ODA_MAX:
+            del ODA[:-ODA_MAX]
+    except OSError:
+        pass
+
+
+def oda_dosya_yenile():
+    try:
+        os.makedirs(VERI, exist_ok=True)
+        gecici = ODA_DOSYA + ".gecici"
+        with open(gecici, "w", encoding="utf-8") as f:
+            for m in ODA:
+                f.write(json.dumps(m, ensure_ascii=False, separators=(",", ":")) + "\n")
+        os.replace(gecici, ODA_DOSYA)
+    except OSError:
+        pass
+
+
+def oda_mesaj_ekle(o):
+    """Oda'ya mesaj ekler. Ajanlar için kota/döngü/bekleme/tekrar korumalarını zorunlu uygular."""
+    kim = temiz(o.get("kim"), 30, "Gönderen")
+    metin = str(o.get("metin") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    metin = "".join(c for c in metin if c in "\n\t" or ord(c) >= 32)
+    if not metin:
+        raise Hata("Mesaj boş olamaz")
+    if len(metin) > ODA_HARF:
+        raise Hata(f"Mesaj en çok {ODA_HARF} harf olabilir ({len(metin)} yazıldı)")
+    tur = "insan" if o.get("tur") == "insan" else "ajan"
+    kime = " ".join(str(o.get("kime") or "").split())[:30]
+    etiket = o.get("etiket") if o.get("etiket") in ODA_ETIKETLER else "bilgi"
+    yanit = str(o.get("yanit") or "").strip() or None
+    if yanit and not any(m["id"] == yanit for m in ODA):
+        yanit = None
+
+    ayar = D.setdefault("oda_ayar", {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX})
+    sinir = max(1, int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX))
+    simdi_f = time.time()
+
+    if tur == "ajan":
+        if ayar.get("duraklatildi"):
+            raise Hata("Oda duraklatıldı (ajanlar susturuldu). Bir ekip üyesi devam ettirene kadar bekle.")
+        if ayar.get("ajan_zincir", 0) >= sinir:
+            raise Hata(f"Kota koruması: üst üste {sinir} ajan turu doldu. Bir ekip üyesi yazana ya da 'Devam ettir'e basana kadar ajanlar durdu.")
+        anahtar = katla(kim)
+        onceki = _ODA_SON_ZAMAN.get(anahtar)
+        if onceki:
+            oz, om = onceki
+            if om == metin and (simdi_f - oz) < 60:
+                raise Hata("Aynı mesaj az önce gönderildi (tekrar engellendi)")
+            if ODA_AJAN_BEKLE > 0 and (simdi_f - oz) < ODA_AJAN_BEKLE:
+                raise Hata(f"Çok hızlı mesaj gönderildi; {int(ODA_AJAN_BEKLE)} sn bekle")
+        _ODA_SON_ZAMAN[anahtar] = (simdi_f, metin)
+        ayar["ajan_zincir"] = int(ayar.get("ajan_zincir", 0)) + 1
+    else:
+        ayar["ajan_zincir"] = 0
+        ayar["duraklatildi"] = False
+
+    sim = datetime.datetime.now(TZ)
+    m = {
+        "id": yeni_id(),
+        "z": int(sim.timestamp()),
+        "saat": sim.strftime("%d.%m %H:%M"),
+        "kim": kim,
+        "tur": tur,
+        "kime": kime,
+        "yanit": yanit,
+        "etiket": etiket,
+        "metin": metin,
+    }
+    ODA.append(m)
+    if len(ODA) > ODA_MAX:
+        del ODA[:-ODA_MAX]
+        oda_dosya_yenile()
+    else:
+        try:
+            os.makedirs(VERI, exist_ok=True)
+            with open(ODA_DOSYA, "a", encoding="utf-8") as f:
+                f.write(json.dumps(m, ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError:
+            pass
+    hedef_ek = f" → @{kime}" if kime else ""
+    olay_yaz("oda_yaz", "oda", f"Oda mesajı ({tur}{hedef_ek}): {kisa(metin, 80)}", kim=kim, id=m["id"])
+    return m
+
+
+def oda_al(limit=20, son_id=None, kime=None, etiket=None):
+    bas = 0
+    if son_id:
+        for i, m in enumerate(ODA):
+            if m["id"] == son_id:
+                bas = i + 1
+                break
+    dilim = ODA[bas:]
+    if kime:
+        hk = katla(kime)
+        dilim = [
+            m for m in dilim
+            if katla(m.get("kim")) != hk
+            and (
+                katla(m.get("kime")) in ("", "herkes", hk)
+                or f"@{hk}" in katla(m.get("metin"))
+            )
+        ]
+    if etiket and etiket in ODA_ETIKETLER:
+        dilim = [m for m in dilim if m.get("etiket") == etiket]
+    lim = max(1, min(100, int(limit or 20)))
+    return dilim[-lim:], len(dilim)
+
+
+def oda_metin(limit=20, son_id=None, kime=None, etiket=None):
+    liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket)
+    ayar = D.get("oda_ayar") or {}
+    sinir = int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX)
+    zincir = int(ayar.get("ajan_zincir") or 0)
+    durum = "DURAKLATILDI" if ayar.get("duraklatildi") else ("KOTA KİLİDİ (insan onayı bekleniyor)" if zincir >= sinir else f"açık (ajan turu: {zincir}/{sinir})")
+    bas = f"# Khipu Oda ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')}) — {durum}"
+    alt = f"Gösterilen: {len(liste)}/{toplam}" + (f" (hedef: {kime})" if kime else "") + (f" (son_id sonrası)" if son_id else "")
+    if not liste:
+        return f"{bas}\n{alt}\n\n(Yeni mesaj yok.)\n"
+    satirlar = [bas, alt, ""]
+    for m in liste:
+        hedef = f" → @{m['kime']}" if m.get("kime") else ""
+        et = f" [{m['etiket'].upper()}]" if m.get("etiket") and m["etiket"] != "bilgi" else ""
+        yn = f" (yanıt:{m['yanit']})" if m.get("yanit") else ""
+        satirlar.append(f"- [{m['saat']}] [{m['tur'].upper()}] {m['kim']}{hedef}{et}{yn} [id:{m['id']}]: {m['metin']}")
+    return "\n".join(satirlar) + "\n"
+
+
 D = yukle()
 olay_yukle()
+oda_yukle()
 
 
 # ---------- yardımcılar ----------
@@ -1145,6 +1309,54 @@ def islem(o):
         D["serit"].remove(s)
         olay_yaz("serit_tasi", ad, f"Ajan notu tahtaya alındı ({sutun_adi(t, sid)}): {k['metin']}", kim=s["kim"], id=k["id"])
 
+    elif tip == "oda_yaz":
+        m = oda_mesaj_ekle(o)
+        ayar = D.get("oda_ayar") or {}
+        sinir = int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX)
+        return {"id": m["id"], "ajan_zincir": ayar.get("ajan_zincir", 0), "kalan_tur": max(0, sinir - ayar.get("ajan_zincir", 0))}
+
+    elif tip == "oda_sil":
+        mid = o.get("id")
+        once = len(ODA)
+        ODA[:] = [m for m in ODA if m["id"] != mid]
+        if len(ODA) == once:
+            raise Hata("Mesaj bulunamadı")
+        oda_dosya_yenile()
+        olay_yaz("oda_sil", "oda", f"Oda mesajı silindi ({mid})", id=mid)
+
+    elif tip == "oda_duraklat":
+        ayar = D.setdefault("oda_ayar", {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX})
+        yeni = (not ayar.get("duraklatildi")) if o.get("duraklatildi") is None else bool(o.get("duraklatildi"))
+        ayar["duraklatildi"] = yeni
+        if not yeni:
+            ayar["ajan_zincir"] = 0
+        olay_yaz("oda_duraklat", "oda", "Oda ajanları duraklatıldı" if yeni else "Oda ajanları devam ettirildi")
+        return {"duraklatildi": yeni, "ajan_zincir": ayar["ajan_zincir"]}
+
+    elif tip == "oda_karta_cevir":
+        mid = o.get("id")
+        m = next((x for x in ODA if x["id"] == mid), None)
+        if not m:
+            raise Hata("Oda mesajı bulunamadı")
+        hedef_tahta = o.get("tahta") or "gorev"
+        t = kartli(hedef_tahta)
+        sid = sutun_coz(hedef_tahta, t, o.get("sutun"), varsayilan_ajan=True)
+        if sid in ("bitti", "vazgectik"):
+            raise Hata("Buraya yeni kart yazılmaz")
+        kapasite_denetle(t, sid)
+        ham = " ".join(m["metin"].split())
+        if len(ham) > KART_HARF:
+            ham = ham[:KART_HARF - 1] + "…"
+        metin, b = kart_metni({"metin": ham})
+        k = {"id": yeni_id(), "metin": temiz(metin, KART_HARF), "renk": "mavi",
+             "cizili": False, "sutun": sid, "zaman": simdi(), "kaynak": m["kim"]}
+        tarih_uygula(k, b)
+        olay(k, "eklendi", yer=sid, ajan=m["kim"])
+        tg_haber("yeni", hedef_tahta, k)
+        yerlestir(t, k, sid, None)
+        olay_yaz("oda_karta_cevir", hedef_tahta, f"Oda mesajı karta çevrildi ({sutun_adi(t, sid)}): {k['metin']}", kim=m["kim"], id=k["id"])
+        return {"id": k["id"], "sutun_ad": sutun_adi(t, sid), "mesaj": f"Karta çevrildi → {sutun_adi(t, sid)}"}
+
     else:
         raise Hata("Bilinmeyen işlem")
 
@@ -1174,10 +1386,13 @@ def genel():
         "surum": D["surum"],
         "tahtalar": D["tahtalar"],
         "serit": D["serit"],
+        "oda": ODA[-ODA_EKRAN:],
+        "oda_toplam": len(ODA),
+        "oda_ayar": D.get("oda_ayar") or {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX},
         "cop_sayisi": len(D["cop"]),
         "sinir": {"sutun": SUTUN_KAP, "askida": ASKIDA_KAP, "kart_harf": KART_HARF,
                   "sutun_max": SUTUN_MAX, "yazi_harf": YAZI_HARF, "tarih_harf": TARIH_HARF,
-                  "aciklama_harf": ACIKLAMA_HARF, "dosya_max": DOSYA_MAX},
+                  "aciklama_harf": ACIKLAMA_HARF, "dosya_max": DOSYA_MAX, "oda_harf": ODA_HARF},
     }
 
 
@@ -1284,6 +1499,18 @@ def metin_ozet(idler=False):
         satir.append(f"\n## {t['ad']}")
         if t.get("tuval"):   # karalama tuvali: KARALAMA bölümü
             satir += tuval_metin(t)
+            continue
+        if t.get("odali"):
+            ayar = D.get("oda_ayar") or {}
+            if ayar.get("duraklatildi"):
+                satir.append("(Oda duraklatıldı)")
+            son = ODA[-5:]
+            if not son:
+                satir.append("(boş)")
+            else:
+                for m in son:
+                    hedef = f" → @{m['kime']}" if m.get("kime") else ""
+                    satir.append(f"- [{m['saat']}] {m['kim']}{hedef}: {kisa(m['metin'], 160)}")
             continue
         if t.get("dosyali"):
             for s in t["sutunlar"]:
@@ -1782,6 +2009,20 @@ class Isleyici(BaseHTTPRequestHandler):
                     return self.cevap(200, degisiklik_metin(son_saat, baslangic, tahta_f, limit), "text/plain; charset=utf-8")
                 liste, toplam = degisiklik_al(son_saat, baslangic, tahta_f, limit)
                 return self.cevap(200, {"toplam": toplam, "gosterilen": len(liste), "olaylar": liste})
+        if yol == "/api/oda":
+            q = parse_qs(urlparse(self.path).query)
+            ilk = lambda a: (q.get(a) or [None])[0]
+            try:
+                limit = int(ilk("limit") or 20)
+            except ValueError:
+                limit = 20
+            son_id, kime, etiket = ilk("son_id"), ilk("kime"), ilk("etiket")
+            bicim = (ilk("bicim") or "json").lower()
+            with kilit:
+                if bicim == "metin":
+                    return self.cevap(200, oda_metin(limit=limit, son_id=son_id, kime=kime, etiket=etiket), "text/plain; charset=utf-8")
+                liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket)
+                return self.cevap(200, {"toplam": toplam, "gosterilen": len(liste), "ayar": D.get("oda_ayar"), "mesajlar": liste})
         if yol == "/saglik":
             return self.cevap(200, {"ok": True, "surum": D["surum"]})
         if yol == "/api/akis":
@@ -1927,6 +2168,10 @@ class Isleyici(BaseHTTPRequestHandler):
                     sonuc = islem({**o, "tip": "ajan_kart_tasi"})
                     degisti()
                     return self.cevap(200, {"ok": True, "surum": D["surum"], **sonuc})
+                if yol == "/api/oda":
+                    sonuc = islem({**o, "tip": "oda_yaz"})
+                    degisti()
+                    return self.cevap(201, {"ok": True, "surum": D["surum"], **sonuc})
             self.cevap(404, {"hata": "yok"})
         except Hata as h:
             self.cevap(400, {"hata": str(h)})

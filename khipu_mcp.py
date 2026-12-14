@@ -72,7 +72,7 @@ ARACLAR = [
                 },
                 "tahta": {
                     "type": "string",
-                    "enum": ["gorev", "hedef", "dosya", "karalama", "serit"],
+                    "enum": ["gorev", "hedef", "dosya", "karalama", "serit", "oda"],
                     "description": "İsteğe bağlı tahta filtresi.",
                 },
                 "limit": {
@@ -267,6 +267,70 @@ ARACLAR = [
                 "sutun": {"type": "string", "description": "Hedef sütun adı (ör. kişi adı veya 'Ortak'). Boşsa Ajanlar."},
             },
             "required": ["yol"],
+        },
+    },
+    {
+        "name": "khipu_oda_oku",
+        "description": (
+            "Khipu 'Oda' sekmesindeki ekip ve ajan mesajlarını okur (kota dostu kısa metin biçimi). "
+            "Sadece yeni mesajları görmek için önceki okumadaki son [id:...] değerini 'son_id' olarak ver; "
+            "kendine yöneltilen mesajları süzmek için 'kime' kullan."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "son_id": {
+                    "type": "string",
+                    "description": "İsteğe bağlı imleç: yalnızca bu mesaj kimliğinden sonraki yeni mesajları getirir.",
+                },
+                "kime": {
+                    "type": "string",
+                    "description": "İsteğe bağlı hedef filtresi (ör. kendi ajan adın veya 'Hermes').",
+                },
+                "etiket": {
+                    "type": "string",
+                    "enum": ["bilgi", "soru", "karar", "uyari"],
+                    "description": "İsteğe bağlı etiket filtresi.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 15,
+                    "description": "En çok kaç mesaj getirilsin (1-50, varsayılan: 15).",
+                },
+            },
+        },
+    },
+    {
+        "name": "khipu_oda_yaz",
+        "description": (
+            "Khipu 'Oda' sekmesine ajan olarak kısa ve net bir mesaj yazar (en çok 1200 harf). "
+            "Kota/döngü koruması sunucuda aktiftir: üst üste 6 ajan turu sınırı, tekrar engeli ve duraklatma "
+            "uygulanır. Sadece gerçekten katkı sağlayacak bilgi/soru/karar/uyarı olduğunda yaz; gereksiz "
+            "teşekkür/onay döngüsü başlatma."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metin": {
+                    "type": "string",
+                    "description": "Kısa, özlü mesaj metni (en çok 1200 harf).",
+                },
+                "kime": {
+                    "type": "string",
+                    "description": "İsteğe bağlı hedef kişi ya da ajan adı (ör. 'Hermes', 'Kişi 1-Ajan').",
+                },
+                "yanit": {
+                    "type": "string",
+                    "description": "İsteğe bağlı yanıtlanan mesajın [id:...] kimliği.",
+                },
+                "etiket": {
+                    "type": "string",
+                    "enum": ["bilgi", "soru", "karar", "uyari"],
+                    "default": "bilgi",
+                    "description": "Mesaj türü (varsayılan: bilgi).",
+                },
+            },
+            "required": ["metin"],
         },
     },
 ]
@@ -469,6 +533,31 @@ def arac_calistir(ad, arg):
             return True, f"Telegram eki Khipu'ya yüklendi [id:{y.get('id')}]: {dosya_ad} ({len(bayt)} bayt)."
         return False, str(y)
 
+    if ad == "khipu_oda_oku":
+        q = {"bicim": "metin", "limit": str(arg.get("limit") or 15)}
+        for k in ("son_id", "kime", "etiket"):
+            if arg.get(k) is not None and str(arg.get(k)).strip() != "":
+                q[k] = str(arg[k]).strip()
+        kod, icerik, _ = http_istek("/api/oda?" + urllib.parse.urlencode(q))
+        return kod == 200, icerik if isinstance(icerik, str) else json.dumps(icerik, ensure_ascii=False)
+
+    if ad == "khipu_oda_yaz":
+        govde = {
+            "kim": AJAN_AD,
+            "tur": "ajan",
+            "metin": arg.get("metin", ""),
+            "etiket": arg.get("etiket") or "bilgi",
+        }
+        for k in ("kime", "yanit"):
+            if arg.get(k) is not None and str(arg.get(k)).strip() != "":
+                govde[k] = str(arg[k]).strip()
+        kod, y, _ = http_istek("/api/oda", govde)
+        if kod in (200, 201) and isinstance(y, dict):
+            kalan = y.get("kalan_tur")
+            ek = f" (kalan ajan turu: {kalan})" if kalan is not None else ""
+            return True, f"Oda'ya yazıldı [id:{y.get('id')}]{ek}."
+        return False, str(y)
+
     return False, f"Bilinmeyen araç: {ad}"
 
 
@@ -499,7 +588,7 @@ def main():
                 "result": {
                     "protocolVersion": params.get("protocolVersion") or PROTOKOL,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "khipu-mcp", "version": "1.1.0"},
+                    "serverInfo": {"name": "khipu-mcp", "version": "1.2.0"},
                 },
             })
         elif metod == "ping":

@@ -25,7 +25,8 @@ def main():
     veri = tempfile.mkdtemp(prefix="khipu-mcp-test-")
     media_dir = tempfile.mkdtemp(prefix="khipu-media-test-")
     env = dict(os.environ, PANO_VERI=veri, PANO_PORT=str(port), PANO_ADRES="127.0.0.1",
-               PYTHONUTF8="1", KHIPU_KISILER="Ali,Ayşe,Can", KHIPU_EKIP="TEST", TELEGRAM_CHAT_ID="")
+               PYTHONUTF8="1", KHIPU_KISILER="Ali,Ayşe,Can", KHIPU_EKIP="TEST", TELEGRAM_CHAT_ID="",
+               KHIPU_ODA_BEKLE="0")
     sv = subprocess.Popen([sys.executable, "-u", os.path.join(KOK, "app.py")], cwd=KOK, env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     mcp = None
@@ -61,7 +62,7 @@ def main():
         beklenen = {
             "khipu_oku", "khipu_degisiklikler", "khipu_kart_ekle", "khipu_kart_tasi",
             "khipu_serit_yaz", "khipu_baglanti_ekle", "khipu_dosya_yukle",
-            "khipu_dosya_indir", "khipu_ek_yukle",
+            "khipu_dosya_indir", "khipu_ek_yukle", "khipu_oda_oku", "khipu_oda_yaz",
         }
         assert adlar == beklenen, adlar
 
@@ -129,7 +130,72 @@ def main():
         assert "telegram_eki.txt" in log_txt, log_txt
         assert os.path.exists(os.path.join(veri, "olaylar.jsonl")), "olaylar.jsonl oluşmadı"
 
-        print("MCP + değişiklik günlüğü testi: hepsi geçti.")
+        # Oda: mesaj yazma, tekrar engeli, son_id delta okuma, 6-tur kota sınırı, insan sıfırlaması, duraklatma ve karta çevirme
+        def islem_post(govde):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/islem",
+                data=json.dumps(govde, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        r = rpc(15, "tools/call", {"name": "khipu_oda_yaz", "arguments": {
+            "metin": "API şeması hazır, inceleyebilir misin?",
+            "kime": "Ali-Ajan",
+            "etiket": "soru",
+        }})
+        assert not r["result"]["isError"], r
+        oda_txt = r["result"]["content"][0]["text"]
+        assert "kalan ajan turu: 5" in oda_txt, oda_txt
+        oid1 = oda_txt.split("[id:")[1].split("]")[0]
+
+        # Tekrar engeli
+        r = rpc(16, "tools/call", {"name": "khipu_oda_yaz", "arguments": {
+            "metin": "API şeması hazır, inceleyebilir misin?",
+            "kime": "Ali-Ajan",
+        }})
+        assert r["result"]["isError"] and "tekrar" in r["result"]["content"][0]["text"].lower(), r
+
+        # Okuma + delta imleci (son_id)
+        r = rpc(17, "tools/call", {"name": "khipu_oda_oku", "arguments": {"kime": "Ali-Ajan"}})
+        assert not r["result"]["isError"] and "API şeması hazır" in r["result"]["content"][0]["text"], r
+        r = rpc(18, "tools/call", {"name": "khipu_oda_oku", "arguments": {"son_id": oid1}})
+        assert not r["result"]["isError"] and "Yeni mesaj yok" in r["result"]["content"][0]["text"], r
+
+        # Üst üste 6 ajan turu sınırı: 5 mesaj daha -> 6/6, 7. mesaj reddedilmeli
+        for idx in range(2, 7):
+            r = rpc(18 + idx, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": f"Ajan turu #{idx}"}})
+            assert not r["result"]["isError"], f"Tur {idx} beklenmedik hata: {r}"
+        r = rpc(25, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "7. tur engellenmeli"}})
+        assert r["result"]["isError"] and "kota" in r["result"]["content"][0]["text"].lower(), r
+
+        # İnsan mesajı sayacı sıfırlamalı
+        insan_res = islem_post({"tip": "oda_yaz", "kim": "Ali", "tur": "insan", "metin": "Devam edebilirsiniz", "etiket": "karar"})
+        assert insan_res.get("ajan_zincir") == 0, insan_res
+        r = rpc(26, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Sayaç sıfırlandı, devam ediyorum", "yanit": oid1}})
+        assert not r["result"]["isError"] and "kalan ajan turu: 5" in r["result"]["content"][0]["text"], r
+
+        # Manuel duraklatma ajanları kesmeli, devam ettir açmalı
+        islem_post({"tip": "oda_duraklat", "duraklatildi": True})
+        r = rpc(27, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Duraklatılmışken gitmemeli"}})
+        assert r["result"]["isError"] and "duraklatıldı" in r["result"]["content"][0]["text"].lower(), r
+        islem_post({"tip": "oda_duraklat", "duraklatildi": False})
+        r = rpc(28, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Tekrar aktif"}})
+        assert not r["result"]["isError"], r
+
+        # Oda mesajını karta çevir -> Ajanlar sütununa kart düşmeli
+        kart_res = islem_post({"tip": "oda_karta_cevir", "id": oid1})
+        assert kart_res.get("sutun_ad") == "Ajanlar", kart_res
+
+        # /api/metin özeti + oda.jsonl kalıcılığı
+        r = rpc(29, "tools/call", {"name": "khipu_oku", "arguments": {}})
+        metin_son = r["result"]["content"][0]["text"]
+        assert "## Oda" in metin_son and "Tekrar aktif" in metin_son, metin_son
+        assert os.path.exists(os.path.join(veri, "oda.jsonl")), "oda.jsonl oluşmadı"
+
+        print("MCP + değişiklik günlüğü + Oda testi: hepsi geçti.")
     finally:
         if mcp:
             mcp.terminate()
