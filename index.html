@@ -248,12 +248,24 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
 .sk .x:hover{color:var(--terra)}
 .sk.kaynak{opacity:.25}
 .bos{color:var(--soluk2);font-family:var(--mono);font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;padding:4px 0}
-.ipucu{padding:12px 16px 14px;border-top:1px solid var(--cizgi)}
-.ipucu h4{margin:0 0 8px;font-family:var(--mono);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
-.ipucu dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:5px 10px;font-size:11.5px;line-height:1.4}
-.ipucu dt{font-family:var(--mono);font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:var(--yazi);padding-top:1px}
-.ipucu dd{margin:0;color:var(--soluk)}
-.ipucu dd b{color:var(--yazi);font-weight:500}
+.ipucu-alt{padding:8px 16px;border-top:1px solid var(--cizgi);flex:none}
+#kisayol-ac{width:100%;display:flex;align-items:center;justify-content:space-between;border:1px solid transparent;background:none;
+  color:var(--soluk);padding:5px 8px;border-radius:2px;font-family:var(--mono);font-size:11px;letter-spacing:.05em;text-transform:uppercase;cursor:pointer}
+#kisayol-ac:hover{color:var(--yazi);border-color:var(--cizgi-koyu);background:var(--kagit)}
+#kisayol-ac kbd{font-family:var(--mono);font-size:10.5px;padding:1px 6px;border:1px solid var(--cizgi-koyu);border-radius:2px;background:var(--kagit);color:var(--yazi)}
+#kisayol-kutu{border:1px solid var(--yazi);border-radius:2px;background:var(--zemin);color:var(--yazi);padding:0;max-width:660px;width:calc(100% - 32px);
+  box-shadow:0 16px 40px rgba(20,20,19,.16)}
+#kisayol-kutu::backdrop{background:rgba(20,20,19,.24)}
+.ks-bas{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--cizgi);
+  font-family:var(--mono);font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.ks-bas button{border:1px solid transparent;background:none;color:var(--soluk);font-family:var(--mono);font-size:16px;line-height:1;padding:3px 7px;border-radius:2px;cursor:pointer}
+.ks-bas button:hover{color:var(--terra);border-color:var(--cizgi-koyu)}
+.ks-ic{padding:16px 18px 18px;display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
+.ks-oge{display:flex;flex-direction:column;gap:3px;font-size:13px;line-height:1.45;color:var(--soluk)}
+.ks-oge dt{font-family:var(--mono);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--yazi)}
+.ks-oge dd{margin:0}
+.ks-oge dd b{color:var(--yazi);font-weight:500}
+@media (max-width:640px){.ks-ic{grid-template-columns:1fr}}
 
 /* ---------- alt telemetri ---------- */
 #altbar{position:absolute;left:0;right:0;bottom:0;height:28px;display:flex;align-items:center;gap:14px;padding:0 20px;
@@ -406,23 +418,26 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
   <aside>
     <div class="panel-bas"><span>Ajan şeridi</span><span class="ince">// log</span><span id="serit-say"></span></div>
     <div id="serit"></div>
-    <div class="ipucu">
-      <h4>Kısayollar //</h4>
-      <dl>
-        <dt>Kart</dt><dd><b>tıkla</b> üstünü çiz · <b>çift tık</b> düzenle · <b>sağ tık</b> renk · <b>sürükle</b> taşı</dd>
-        <dt>Tarih</dt><dd>yazının içine: <b>19 ocak</b>, <b>12-17 aralık</b>, <b>ocak sonu</b>, <b>ocakta</b>, <b>19.01</b></dd>
-        <dt>Dosya</dt><dd>sütuna <b>sürükle</b> ya da <b>+ yükle</b> · açıklamaya <b>çift tık</b> · <b>↓</b> indir · <b>Arşiv</b>/<b>Çöp</b>'e sürükle</dd>
-        <dt>Bağlantı</dt><dd>Dosyalar'da sütuna <b>sürükle</b> ya da <b>Ctrl+V</b> · <b>↗</b> aç</dd>
-        <dt>Ok</dt><dd><b>gövde</b> taşı · <b>uç</b> yön ve boy · <b>Delete</b> sil</dd>
-        <dt>Sütun</dt><dd>başlığa <b>çift tık</b> ad · <b>×</b> boş sütunu kaldır · <b>+ Sütun</b> yukarıda</dd>
-        <dt>Tuş</dt><dd><b>1–5</b> sekme · <b>K L O Y S</b> araç · <b>N</b> yeni not · <b>Esc</b> karta dön</dd>
-        <dt>Seçili</dt><dd>kartta <b>Enter</b> düzenle · <b>Boşluk</b> çiz · <b>← →</b> taşı · <b>R</b> renk · <b>Del</b> sil</dd>
-        <dt>Ajan</dt><dd>notu tahtaya <b>sürükle</b>: sahiplen · 3 gün sonra kalkar</dd>
-        <dt>Oda</dt><dd>ekip &amp; ajan sohbeti · <b>→ Kart</b> tahtaya alır · <b>Duraklat</b> ajanları keser</dd>
-      </dl>
+    <div class="ipucu-alt">
+      <button type="button" id="kisayol-ac" title="Kısayollar (?)"><span>Kısayollar //</span><kbd>?</kbd></button>
     </div>
   </aside>
 </main>
+<dialog id="kisayol-kutu" aria-label="Kısayollar">
+  <div class="ks-bas"><span>Kısayollar //</span><button type="button" id="kisayol-kapat" title="Kapat (Esc)">×</button></div>
+  <dl class="ks-ic">
+    <div class="ks-oge"><dt>Kart</dt><dd><b>tıkla</b> üstünü çiz · <b>çift tık</b> düzenle · <b>sağ tık</b> renk · <b>sürükle</b> taşı</dd></div>
+    <div class="ks-oge"><dt>Tarih</dt><dd>yazının içine: <b>19 ocak</b>, <b>12-17 aralık</b>, <b>ocak sonu</b>, <b>ocakta</b>, <b>19.01</b></dd></div>
+    <div class="ks-oge"><dt>Dosya</dt><dd>sütuna <b>sürükle</b> ya da <b>+ yükle</b> · açıklamaya <b>çift tık</b> · <b>↓</b> indir · <b>Arşiv</b>/<b>Çöp</b></dd></div>
+    <div class="ks-oge"><dt>Bağlantı</dt><dd>Dosyalar'da sütuna <b>sürükle</b> ya da <b>Ctrl+V</b> · <b>↗</b> aç</dd></div>
+    <div class="ks-oge"><dt>Ok</dt><dd><b>gövde</b> taşı · <b>uç</b> yön ve boy · <b>Delete</b> sil</dd></div>
+    <div class="ks-oge"><dt>Sütun</dt><dd>başlığa <b>çift tık</b> ad · <b>×</b> boş sütunu kaldır · <b>+ Sütun</b> yukarıda</dd></div>
+    <div class="ks-oge"><dt>Tuş</dt><dd><b>1–5</b> sekme · <b>K L O Y S</b> araç · <b>N</b> yeni not · <b>?</b> kısayollar · <b>Esc</b> dön</dd></div>
+    <div class="ks-oge"><dt>Seçili</dt><dd>kartta <b>Enter</b> düzenle · <b>Boşluk</b> çiz · <b>← →</b> taşı · <b>R</b> renk · <b>Del</b> sil</dd></div>
+    <div class="ks-oge"><dt>Ajan</dt><dd>notu tahtaya <b>sürükle</b>: sahiplen · 3 gün sonra kalkar</dd></div>
+    <div class="ks-oge"><dt>Oda</dt><dd><b>@</b> ile etiketle · üzerine gel: <b>Yanıtla</b> / <b>→ Kart</b> · üstte <b>Duraklat</b></dd></div>
+  </dl>
+</dialog>
 <footer id="altbar"></footer>
 <div id="bildirim"></div>
 
@@ -1430,11 +1445,18 @@ function geriAl() { gonder({tip: "geri_al"}).then(j => { if (j && j.mesaj) bildi
 $("#geri").onclick = geriAl;
 $("#yeni-sutun").onclick = sutunEkle;
 $("#temizle").onclick = () => { if (confirm("Bu tahtadaki tüm çizimler silinsin mi? (Geri al ile geri gelir)")) gonder({tip: "cizim_temizle", tahta: aktif}); };
+const kisayolKutu = $("#kisayol-kutu");
+const kisayolDegistir = () => { if (kisayolKutu.open) kisayolKutu.close(); else kisayolKutu.showModal(); };
+$("#kisayol-ac").onclick = kisayolDegistir;
+$("#kisayol-kapat").onclick = () => kisayolKutu.close();
+kisayolKutu.addEventListener("click", e => { if (e.target === kisayolKutu) kisayolKutu.close(); });
 document.addEventListener("keydown", e => {
   if (e.target.closest("input,textarea,select,[contenteditable]")) {   // yazarken kısayol yok
     if (e.key === "Escape" && e.target.classList.contains("ekle")) e.target.blur();   // yazı kutuda kalır
     return;
   }
+  if (kisayolKutu.open) { if (e.key === "?" || e.key === "Escape") { e.preventDefault(); kisayolKutu.close(); } return; }
+  if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return kisayolKutu.showModal(); }
   if (D && !(e.ctrlKey || e.metaKey || e.altKey) && seciliTus(e)) return;
   if ((e.key === "Delete" || e.key === "Backspace") && secili) { const id = secili; secili = null; gonder({tip: "cizim_sil", tahta: aktif, id}); return; }
   if (e.key === "Escape" && secili) { secili = null; ciz(); return; }
