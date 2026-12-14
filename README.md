@@ -64,13 +64,30 @@ Docker ile: `compose.example.yml`.
 ## Ajanlar için
 
 ```sh
-# tahtayı düz metin oku (tarihler ISO biçiminde de yazılır)
+# tahtayı düz metin oku (tarihler ISO biçiminde de yazılır; ?id=1 kart/dosya kimliklerini de ekler)
 curl http://khipu:3003/api/metin
+curl "http://khipu:3003/api/metin?id=1"
+
+# arka plan değişiklik günlüğünü oku (son_saat, baslangic, tahta, bicim=metin|json)
+curl "http://khipu:3003/api/degisiklikler?son_saat=24&bicim=metin"
+
+# sıfır-token günlük tarih hatırlatıcısı (gecikmiş veya <=3 gün kalanları Telegram'a atar; acil iş yoksa sessiz)
+python khipu_hatirlat.py --dry-run
 
 # şeride kısa not bırak (en çok 200 harf, 72 saat sonra kalkar)
 curl -X POST http://khipu:3003/api/serit \
   -H 'Content-Type: application/json' \
   -d '{"kim": "Gece işi", "metin": "Yedek tamam, 2,1 GB.", "seviye": "bilgi"}'
+
+# doğrudan kart ekle (sütun verilmezse Ajanlar sütununa ekler + şeride not düşer)
+curl -X POST http://khipu:3003/api/ajan/kart \
+  -H 'Content-Type: application/json' \
+  -d '{"kim": "Hermes", "metin": "Haftalık özet 25 ocak", "sutun": "Kişi 1"}'
+
+# kart taşı (id ya da ara; sütun verilmezse Ajanlar sütununa alır + şeride not düşer)
+curl -X POST http://khipu:3003/api/ajan/tasi \
+  -H 'Content-Type: application/json' \
+  -d '{"kim": "Hermes", "ara": "Haftalık özet", "sutun": "Askıda"}'
 
 # dosya gönder (gövde dosyanın kendisi)
 curl -X POST "http://khipu:3003/api/dosya?ad=rapor.md&kim=Ajan&aciklama=Haftalık%20özet" \

@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""Khipu MCP sunucusu (yalnız standart kitaplık, stdio JSON-RPC 2.0).
+
+Ajanlara (ör. Hermes) kabuk/terminal yetkisi vermeden Khipu tahtasını okuma,
+değişiklik günlüğünü sorgulama, doğrudan kart ekleme/taşıma, şeride not bırakma,
+dosya yükleme/indirme ve bağlantı kaydetme araçları sunar.
+
+Ortam değişkenleri:
+  KHIPU_URL        Varsayılan: http://127.0.0.1:3003
+  KHIPU_AJAN       Varsayılan: Hermes
+  KHIPU_MEDIA_DIR  Varsayılan: ~/.hermes/cache/documents (Telegram MEDIA: gönderimi için)
+"""
+import json
+import os
+import pathlib
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+KHIPU_URL = os.environ.get("KHIPU_URL", "http://127.0.0.1:3003").rstrip("/")
+AJAN_AD = os.environ.get("KHIPU_AJAN", "Hermes").strip() or "Hermes"
+HERMES_HOME = pathlib.Path(os.environ.get("HERMES_HOME", str(pathlib.Path.home() / ".hermes"))).resolve()
+MEDIA_DIR = pathlib.Path(os.environ.get("KHIPU_MEDIA_DIR", str(HERMES_HOME / "cache" / "documents"))).resolve()
+IZINLI_EK_DIZINLER = (
+    MEDIA_DIR,
+    (HERMES_HOME / "cache" / "documents").resolve(),
+    (HERMES_HOME / "attachments").resolve(),
+    (HERMES_HOME / "image_cache").resolve(),
+    (HERMES_HOME / "document_cache").resolve(),
+)
+METIN_UZANTI = {".txt", ".md", ".csv", ".json", ".log", ".yml", ".yaml"}
+PROTOKOL = "2024-11-05"
+
+ARACLAR = [
+    {
+        "name": "khipu_oku",
+        "description": (
+            "Khipu ortak tahtasının tamamını düz metin olarak okur: "
+            "Kim ne yapıyor kartları, Ortak hedefler ve tarihler, Dosyalar/bağlantılar, "
+            "Karalama şemaları ve Ajan şeridi. Kart ve dosya kimliklerini [id:...] biçiminde içerir."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "idler": {
+                    "type": "boolean",
+                    "description": "Kart/dosya kimliklerini [id:...] olarak dahil et (varsayılan: true).",
+                    "default": True,
+                }
+            },
+        },
+    },
+    {
+        "name": "khipu_degisiklikler",
+        "description": (
+            "Khipu'da yapılan tüm değişikliklerin arka plan günlüğünü okur (kart ekleme/taşıma/düzenleme/"
+            "çizme/silme, dosya yükleme/taşıma, sütun ve karalama değişiklikleri). "
+            "'Toplantı sonrası bir şey değişti mi?', 'bugün ne oldu?' soruları için kullan."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "son_saat": {
+                    "type": "number",
+                    "description": "Son kaç saatteki değişiklikler (ör. 2, 12, 24).",
+                },
+                "baslangic": {
+                    "type": "string",
+                    "description": "ISO başlangıç tarihi veya saati (ör. '2026-12-14' veya '2026-12-14T15:00').",
+                },
+                "tahta": {
+                    "type": "string",
+                    "enum": ["gorev", "hedef", "dosya", "karalama", "serit"],
+                    "description": "İsteğe bağlı tahta filtresi.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 50,
+                    "description": "En çok kaç kayıt döndürülsün (1-300).",
+                },
+            },
+        },
+    },
+    {
+        "name": "khipu_kart_ekle",
+        "description": (
+            "Khipu tahtasına doğrudan kart ekler. 'sutun' verilmezse kart otomatik olarak "
+            "'Ajanlar' sütununa eklenir VE aynı anda Ajan şeridine de kısa not düşülür. "
+            "Tarih metin içinde yazılabilir (ör. 'Rapor teslimi 25 ocak', 'yarın')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metin": {
+                    "type": "string",
+                    "description": "Kart metni (en çok 90 harf). Tarih varsa metnin içine yazılabilir.",
+                },
+                "sutun": {
+                    "type": "string",
+                    "description": "Hedef sütun adı (ör. kişi adı, 'Ajanlar', 'Ortak', 'Askıda', 'Hedefler', 'Aklımızda'). Boş bırakılırsa Ajanlar sütunu + Ajan şeridi kullanılır.",
+                },
+                "tahta": {
+                    "type": "string",
+                    "enum": ["gorev", "hedef"],
+                    "description": "Hedef tahta: 'gorev' (Kim ne yapıyor, varsayılan) ya da 'hedef' (Ortak hedefler).",
+                    "default": "gorev",
+                },
+                "tarih": {
+                    "type": "string",
+                    "description": "İsteğe bağlı ayrı tarih yazısı (ör. '19 ocak', '25.12').",
+                },
+                "renk": {
+                    "type": "string",
+                    "enum": ["mavi", "sari", "yesil", "pembe"],
+                    "description": "Kart rengi (ajan kartları için varsayılan: mavi).",
+                    "default": "mavi",
+                },
+                "seviye": {
+                    "type": "string",
+                    "enum": ["bilgi", "uyari"],
+                    "description": "Şeride düşecek notun seviyesi.",
+                    "default": "bilgi",
+                },
+                "serit": {
+                    "type": "boolean",
+                    "description": "Sütun verilmiş olsa bile Ajan şeridine de not bırak.",
+                },
+            },
+            "required": ["metin"],
+        },
+    },
+    {
+        "name": "khipu_kart_tasi",
+        "description": (
+            "Khipu'daki bir kartı başka bir sütuna veya alt kutuya ('Askıda', 'Bitti', 'Vazgeçtik') taşır. "
+            "Kartı 'id' ile ya da metin parçası ('ara') ile bulur. 'sutun' verilmezse kartı "
+            "'Ajanlar' sütununa alır ve Ajan şeridine not düşer."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "description": "Kart kimliği (khipu_oku çıktısındaki [id:...] değeri).",
+                },
+                "ara": {
+                    "type": "string",
+                    "description": "Kart kimliği bilinmiyorsa kart metninden benzersiz bir parça.",
+                },
+                "sutun": {
+                    "type": "string",
+                    "description": "Hedef sütun adı veya ID (ör. kişi adı, 'Ajanlar', 'Ortak', 'Askıda', 'Bitti', 'Vazgeçtik'). Boş bırakılırsa Ajanlar + şerit.",
+                },
+                "tahta": {
+                    "type": "string",
+                    "enum": ["gorev", "hedef"],
+                    "description": "Tahta adı (varsayılan: gorev).",
+                    "default": "gorev",
+                },
+                "serit": {
+                    "type": "boolean",
+                    "description": "Taşıma işlemini Ajan şeridine de yaz.",
+                },
+            },
+        },
+    },
+    {
+        "name": "khipu_serit_yaz",
+        "description": (
+            "Khipu'daki sağ Ajan şeridine kısa bilgi veya uyarı notu bırakır "
+            "(en çok 200 harf, 72 saat görünür). Tahtaya kart eklemez."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metin": {
+                    "type": "string",
+                    "description": "Kısa not metni (en çok 200 harf).",
+                },
+                "seviye": {
+                    "type": "string",
+                    "enum": ["bilgi", "uyari"],
+                    "description": "Not seviyesi (varsayılan: bilgi).",
+                    "default": "bilgi",
+                },
+            },
+            "required": ["metin"],
+        },
+    },
+    {
+        "name": "khipu_baglanti_ekle",
+        "description": (
+            "Dosyalar sekmesine bir web veya Drive bağlantısı kaydeder (yalnız adres saklanır). "
+            "Sütun verilmezse 'Ajanlar' sütununa düşer."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "http:// veya https:// ile başlayan bağlantı adresi.",
+                },
+                "aciklama": {
+                    "type": "string",
+                    "description": "Kısa açıklama (en çok 70 harf).",
+                },
+                "sutun": {
+                    "type": "string",
+                    "description": "İsteğe bağlı hedef sütun adı (ör. kişi adı ya da 'Ortak'). Boşsa Ajanlar.",
+                },
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "khipu_dosya_yukle",
+        "description": (
+            "Metin/markdown/csv/json içerikli bir dosyayı Khipu Dosyalar sekmesine yükler "
+            "(varsayılan sütun: Ajanlar). 'telegrama_gonder: true' verilirse Telegram'a ek olarak "
+            "gönderebilmek için yerel kopya ve MEDIA: satırı da döndürür."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ad": {"type": "string", "description": "Dosya adı (ör. 'toplanti_ozeti.md', 'rapor.txt')."},
+                "icerik": {"type": "string", "description": "Dosyanın UTF-8 metin içeriği."},
+                "aciklama": {"type": "string", "description": "Kısa açıklama (en çok 70 harf)."},
+                "sutun": {"type": "string", "description": "İsteğe bağlı hedef sütun adı. Boşsa Ajanlar."},
+                "telegrama_gonder": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "True ise yanıtında kullanman için MEDIA:<yol> döndürür (Telegram sohbetine dosya eki olarak gider).",
+                },
+            },
+            "required": ["ad", "icerik"],
+        },
+    },
+    {
+        "name": "khipu_dosya_indir",
+        "description": (
+            "Khipu Dosyalar sekmesindeki bir dosyayı kimliğiyle ([id:...]) indirir. "
+            "Metin dosyalarının içeriğini gösterir ve Telegram'a dosya olarak atabilmen için "
+            "MEDIA:<yol> satırı döndürür (PDF, görsel, rapor dahil)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Dosya kimliği (khipu_oku çıktısındaki [id:...] değeri)."},
+            },
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "khipu_ek_yukle",
+        "description": (
+            "Telegram üzerinden kullanıcı tarafından gönderilip Hermes önbelleğine inmiş bir eki "
+            "(PDF, görsel, belge vb.) doğrudan Khipu Dosyalar sekmesine yükler."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "yol": {"type": "string", "description": "Hermes önbelleğindeki yerel ek dosya yolu."},
+                "ad": {"type": "string", "description": "İsteğe bağlı Khipu'da görünecek dosya adı."},
+                "aciklama": {"type": "string", "description": "Kısa açıklama (en çok 70 harf)."},
+                "sutun": {"type": "string", "description": "Hedef sütun adı (ör. kişi adı veya 'Ortak'). Boşsa Ajanlar."},
+            },
+            "required": ["yol"],
+        },
+    },
+]
+
+
+def http_istek(yol, govde=None, ham_bayt=None, baslik_ek=None):
+    url = KHIPU_URL + yol
+    if ham_bayt is not None:
+        veri = ham_bayt
+        baslik = {"Content-Type": "application/octet-stream", **(baslik_ek or {})}
+        metod = "POST"
+    elif govde is not None:
+        veri = json.dumps(govde, ensure_ascii=False).encode("utf-8")
+        baslik = {"Content-Type": "application/json; charset=utf-8", **(baslik_ek or {})}
+        metod = "POST"
+    else:
+        veri = None
+        baslik = dict(baslik_ek or {})
+        metod = "GET"
+    req = urllib.request.Request(url, data=veri, headers=baslik, method=metod)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ham = r.read()
+            tur = r.headers.get("Content-Type", "")
+            hdr = dict(r.headers)
+            if "json" in tur:
+                return r.status, json.loads(ham.decode("utf-8", "replace")), hdr
+            if "text/" in tur:
+                return r.status, ham.decode("utf-8", "replace"), hdr
+            return r.status, ham, hdr
+    except urllib.error.HTTPError as e:
+        ham = e.read().decode("utf-8", "replace")
+        try:
+            j = json.loads(ham)
+            return e.code, j.get("hata") or ham, {}
+        except ValueError:
+            return e.code, ham, {}
+    except Exception as e:
+        return 0, f"Khipu bağlantı hatası: {e}", {}
+
+
+def dosya_sutun_id_bul(ad):
+    if not ad:
+        return None
+    kod, durum, _ = http_istek("/api/durum")
+    if kod != 200 or not isinstance(durum, dict):
+        return None
+    hedef = ad.replace("İ", "i").replace("I", "ı").lower().strip()
+    for s in durum.get("tahtalar", {}).get("dosya", {}).get("sutunlar", []):
+        if s["id"] == ad or s["ad"].replace("İ", "i").replace("I", "ı").lower().strip() == hedef:
+            return s["id"]
+    return None
+
+
+def guvenli_dosya_adi(ad):
+    ad = os.path.basename(str(ad or "dosya.txt").replace("\\", "/")).strip()
+    ad = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", ad)
+    return ad[:120] or "dosya.txt"
+
+
+def izinli_ek_yolu(yol):
+    p = pathlib.Path(str(yol or "")).expanduser().resolve()
+    if not p.is_file():
+        return None
+    for kok in IZINLI_EK_DIZINLER:
+        try:
+            p.relative_to(kok)
+            return p
+        except ValueError:
+            continue
+    return None
+
+
+def arac_calistir(ad, arg):
+    arg = arg or {}
+    if ad == "khipu_oku":
+        idler = arg.get("idler", True) is not False
+        kod, icerik, _ = http_istek("/api/metin?id=1" if idler else "/api/metin")
+        return kod == 200, icerik if isinstance(icerik, str) else json.dumps(icerik, ensure_ascii=False)
+
+    if ad == "khipu_degisiklikler":
+        q = {"bicim": "metin"}
+        for k in ("son_saat", "baslangic", "tahta", "limit"):
+            if arg.get(k) is not None and arg.get(k) != "":
+                q[k] = str(arg[k])
+        kod, icerik, _ = http_istek("/api/degisiklikler?" + urllib.parse.urlencode(q))
+        return kod == 200, icerik if isinstance(icerik, str) else json.dumps(icerik, ensure_ascii=False)
+
+    if ad == "khipu_kart_ekle":
+        govde = {"kim": AJAN_AD, "metin": arg.get("metin", ""), "tahta": arg.get("tahta") or "gorev"}
+        for k in ("sutun", "tarih", "renk", "seviye", "serit"):
+            if arg.get(k) is not None and arg.get(k) != "":
+                govde[k] = arg[k]
+        kod, y, _ = http_istek("/api/ajan/kart", govde)
+        if kod in (200, 201) and isinstance(y, dict):
+            ek = " + Ajan şeridine not düştü" if y.get("serit_id") else ""
+            return True, f"Kart eklendi [id:{y.get('id')}] → {y.get('sutun_ad')}{ek}."
+        return False, str(y)
+
+    if ad == "khipu_kart_tasi":
+        govde = {"kim": AJAN_AD, "tahta": arg.get("tahta") or "gorev"}
+        for k in ("id", "ara", "sutun", "serit"):
+            if arg.get(k) is not None and arg.get(k) != "":
+                govde[k] = arg[k]
+        kod, y, _ = http_istek("/api/ajan/tasi", govde)
+        if kod == 200 and isinstance(y, dict):
+            ek = " + Ajan şeridine not düştü" if y.get("serit_id") else ""
+            return True, f"Kart taşındı [id:{y.get('id')}]: {y.get('onceki')} → {y.get('sutun_ad')}{ek}."
+        return False, str(y)
+
+    if ad == "khipu_serit_yaz":
+        govde = {"kim": AJAN_AD, "metin": arg.get("metin", ""), "seviye": arg.get("seviye") or "bilgi"}
+        kod, y, _ = http_istek("/api/serit", govde)
+        if kod in (200, 201) and isinstance(y, dict):
+            return True, f"Ajan şeridine yazıldı [id:{y.get('id')}]."
+        return False, str(y)
+
+    if ad == "khipu_baglanti_ekle":
+        sutun_id = dosya_sutun_id_bul(arg.get("sutun"))
+        govde = {
+            "tip": "baglanti_ekle",
+            "url": arg.get("url", ""),
+            "kim": AJAN_AD,
+            "aciklama": arg.get("aciklama") or "",
+        }
+        if sutun_id:
+            govde["sutun"] = sutun_id
+        kod, y, _ = http_istek("/api/islem", govde)
+        if kod == 200 and isinstance(y, dict):
+            return True, f"Bağlantı kaydedildi [id:{y.get('id')}]: {y.get('ad')}."
+        return False, str(y)
+
+    if ad == "khipu_dosya_yukle":
+        dosya_ad = guvenli_dosya_adi(arg.get("ad"))
+        bayt = str(arg.get("icerik") or "").encode("utf-8")
+        if not bayt:
+            return False, "Dosya içeriği boş olamaz."
+        aciklama = str(arg.get("aciklama") or "")[:70]
+        sutun_id = dosya_sutun_id_bul(arg.get("sutun"))
+        q = {"ad": dosya_ad, "kim": AJAN_AD, "aciklama": aciklama}
+        if sutun_id:
+            q["sutun"] = sutun_id
+        kod, y, _ = http_istek("/api/dosya?" + urllib.parse.urlencode(q), ham_bayt=bayt)
+        if kod in (200, 201) and isinstance(y, dict):
+            msg = f"Dosya Khipu'ya yüklendi [id:{y.get('id')}]: {dosya_ad} ({len(bayt)} bayt)."
+            if arg.get("telegrama_gonder"):
+                MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+                yerel = MEDIA_DIR / dosya_ad
+                yerel.write_bytes(bayt)
+                msg += f"\nTelegram sohbetine dosya eki olarak göndermek için yanıtının sonuna şu satırı aynen ekle:\nMEDIA:{yerel}"
+            return True, msg
+        return False, str(y)
+
+    if ad == "khipu_dosya_indir":
+        did = str(arg.get("id") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{10}", did):
+            return False, "Geçersiz dosya kimliği (10 haneli hex bekleniyor)."
+        kod, durum, _ = http_istek("/api/durum")
+        if kod != 200 or not isinstance(durum, dict):
+            return False, "Khipu durumu okunamadı."
+        kayit = next((d for d in durum.get("tahtalar", {}).get("dosya", {}).get("dosyalar", []) if d["id"] == did), None)
+        if not kayit:
+            return False, f"Dosya bulunamadı: {did}"
+        if kayit.get("tur") == "baglanti":
+            return True, f"Bu kayıt bir bağlantıdır (indirilebilir dosya değil): {kayit.get('ad')} → {kayit.get('url')}"
+        kod, veri, _ = http_istek(f"/api/dosya/{did}?indir=1")
+        if kod != 200:
+            return False, f"Dosya indirilemedi ({kod}): {veri}"
+        bayt = veri.encode("utf-8") if isinstance(veri, str) else veri
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        dosya_ad = guvenli_dosya_adi(kayit.get("ad"))
+        yerel = MEDIA_DIR / dosya_ad
+        yerel.write_bytes(bayt)
+        satirlar = [
+            f"Dosya indirildi: {dosya_ad} ({len(bayt)} bayt) — Açıklama: {kayit.get('aciklama') or '(yok)'}",
+            f"Telegram'a dosya eki olarak göndermek için yanıtının sonuna şu satırı ekle:\nMEDIA:{yerel}",
+        ]
+        if pathlib.Path(dosya_ad).suffix.lower() in METIN_UZANTI:
+            onizleme = bayt.decode("utf-8", "replace")
+            if len(onizleme) > 12000:
+                onizleme = onizleme[:12000] + "\n...(kırpıldı)"
+            satirlar.append(f"\n--- İçerik ---\n{onizleme}")
+        return True, "\n".join(satirlar)
+
+    if ad == "khipu_ek_yukle":
+        p = izinli_ek_yolu(arg.get("yol"))
+        if not p:
+            return False, "Dosya bulunamadı veya izinli Hermes ek önbellek dizinleri dışında."
+        bayt = p.read_bytes()
+        if not bayt:
+            return False, "Ek dosyası boş."
+        dosya_ad = guvenli_dosya_adi(arg.get("ad") or p.name)
+        aciklama = str(arg.get("aciklama") or "")[:70]
+        sutun_id = dosya_sutun_id_bul(arg.get("sutun"))
+        q = {"ad": dosya_ad, "kim": AJAN_AD, "aciklama": aciklama}
+        if sutun_id:
+            q["sutun"] = sutun_id
+        kod, y, _ = http_istek("/api/dosya?" + urllib.parse.urlencode(q), ham_bayt=bayt)
+        if kod in (200, 201) and isinstance(y, dict):
+            return True, f"Telegram eki Khipu'ya yüklendi [id:{y.get('id')}]: {dosya_ad} ({len(bayt)} bayt)."
+        return False, str(y)
+
+    return False, f"Bilinmeyen araç: {ad}"
+
+
+def yaz(mesaj):
+    sys.stdout.write(json.dumps(mesaj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def main():
+    for satir in sys.stdin:
+        satir = satir.strip()
+        if not satir:
+            continue
+        try:
+            istek = json.loads(satir)
+        except ValueError:
+            continue
+        mid = istek.get("id")
+        metod = istek.get("method")
+        params = istek.get("params") or {}
+
+        if metod == "notifications/initialized" or mid is None:
+            continue
+        if metod == "initialize":
+            yaz({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {
+                    "protocolVersion": params.get("protocolVersion") or PROTOKOL,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "khipu-mcp", "version": "1.1.0"},
+                },
+            })
+        elif metod == "ping":
+            yaz({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif metod == "tools/list":
+            yaz({"jsonrpc": "2.0", "id": mid, "result": {"tools": ARACLAR}})
+        elif metod == "tools/call":
+            ok, metin = arac_calistir(params.get("name"), params.get("arguments"))
+            yaz({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {
+                    "content": [{"type": "text", "text": metin}],
+                    "isError": not ok,
+                },
+            })
+        else:
+            yaz({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32601, "message": f"Method not found: {metod}"},
+            })
+
+
+if __name__ == "__main__":
+    main()

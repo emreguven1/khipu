@@ -30,6 +30,8 @@ EKIP = os.environ.get("KHIPU_EKIP", "EKİP")
 STATIK = os.path.dirname(os.path.abspath(__file__))
 DOSYA = os.path.join(VERI, "pano.json")
 GUNLUK = os.path.join(VERI, "gunluk")
+OLAY_DOSYA = os.path.join(VERI, "olaylar.jsonl")
+OLAY_MAX = 5000
 TZ = datetime.timezone(datetime.timedelta(hours=3))
 
 SUTUN_KAP = 6          # tahta gibi: sütun dolunca bir şey silinir
@@ -67,8 +69,128 @@ GUNLUK_TUT = 30
 kilit = threading.RLock()
 dinleyiciler = set()
 kirli = threading.Event()
+OLAYLAR = []          # arka plan değişiklik günlüğü (UI'da gösterilmez; ajanlar /api/degisiklikler ile okur)
+_OLAY_YAZILAN = 0
 TG_AKTIF = False      # khipu_tg açınca True
 TG_BEKLEYEN = {}      # kart id -> {"z", "tur": yeni|degisti, "tahta"}: Telegram'a bildirilecek tarihler
+
+
+def olay_yukle():
+    OLAYLAR.clear()
+    if not os.path.exists(OLAY_DOSYA):
+        return
+    try:
+        with open(OLAY_DOSYA, encoding="utf-8") as f:
+            for satir in f:
+                satir = satir.strip()
+                if not satir:
+                    continue
+                try:
+                    OLAYLAR.append(json.loads(satir))
+                except ValueError:
+                    pass
+        if len(OLAYLAR) > OLAY_MAX:
+            del OLAYLAR[:-OLAY_MAX]
+    except OSError:
+        pass
+
+
+def olay_yaz(tip, tahta, ozet, kim="ekip", **ek):
+    """Yapılan her değişikliği arka planda kalıcı günlüğe (olaylar.jsonl) yazar."""
+    global _OLAY_YAZILAN
+    sim = datetime.datetime.now(TZ)
+    kayit = {
+        "z": int(sim.timestamp()),
+        "saat": sim.strftime("%d.%m.%Y %H:%M"),
+        "iso": sim.isoformat(timespec="seconds"),
+        "tip": tip,
+        "tahta": tahta or "",
+        "kim": str(kim or "ekip")[:30],
+        "ozet": str(ozet or "")[:300],
+    }
+    for k, v in ek.items():
+        if v is not None and v != "":
+            kayit[k] = v
+    OLAYLAR.append(kayit)
+    if len(OLAYLAR) > OLAY_MAX:
+        del OLAYLAR[:-OLAY_MAX]
+    try:
+        os.makedirs(VERI, exist_ok=True)
+        _OLAY_YAZILAN += 1
+        if _OLAY_YAZILAN >= 500 and len(OLAYLAR) >= OLAY_MAX:
+            _OLAY_YAZILAN = 0
+            gecici = OLAY_DOSYA + ".gecici"
+            with open(gecici, "w", encoding="utf-8") as f:
+                for o in OLAYLAR:
+                    f.write(json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n")
+            os.replace(gecici, OLAY_DOSYA)
+        else:
+            with open(OLAY_DOSYA, "a", encoding="utf-8") as f:
+                f.write(json.dumps(kayit, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def _baslangic_coz(s):
+    """ISO tarih/saat ('2026-12-14' veya '2026-12-14T15:00') -> epoch saniye."""
+    s = str(s or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    try:
+        if len(s) == 10:
+            dt = datetime.datetime.fromisoformat(s + "T00:00:00").replace(tzinfo=TZ)
+        else:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=TZ)
+        return int(dt.timestamp())
+    except ValueError:
+        return None
+
+
+def degisiklik_al(son_saat=None, baslangic=None, tahta_filtre=None, limit=50):
+    sinir = None
+    if baslangic:
+        sinir = _baslangic_coz(baslangic)
+    if son_saat is not None and str(son_saat).strip() != "":
+        try:
+            h = float(son_saat)
+            if h > 0:
+                s2 = int(time.time() - h * 3600)
+                sinir = max(sinir, s2) if sinir is not None else s2
+        except ValueError:
+            pass
+    tf = katla(tahta_filtre) if tahta_filtre else ""
+    lim = max(1, min(300, int(limit or 50)))
+    liste = [
+        o for o in OLAYLAR
+        if (sinir is None or o.get("z", 0) >= sinir)
+        and (not tf or katla(o.get("tahta")) == tf)
+    ]
+    return liste[-lim:], len(liste)
+
+
+def degisiklik_metin(son_saat=None, baslangic=None, tahta_filtre=None, limit=50):
+    liste, toplam = degisiklik_al(son_saat=son_saat, baslangic=baslangic, tahta_filtre=tahta_filtre, limit=limit)
+    bas = f"# Khipu değişiklik günlüğü ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')})"
+    filtreler = []
+    if son_saat:
+        filtreler.append(f"son {son_saat} saat")
+    if baslangic:
+        filtreler.append(f"başlangıç: {baslangic}")
+    if tahta_filtre:
+        filtreler.append(f"tahta: {tahta_filtre}")
+    alt = f"Gösterilen: {len(liste)}/{toplam}" + (f" ({', '.join(filtreler)})" if filtreler else "")
+    if not liste:
+        return f"{bas}\n{alt}\n\n(Bu aralıkta kaydedilmiş değişiklik yok.)\n"
+    satirlar = [bas, alt, ""]
+    for o in liste:
+        ta = f" [{o['tahta']}]" if o.get("tahta") else ""
+        kim = f" ({o['kim']})" if o.get("kim") else ""
+        satirlar.append(f"- [{o.get('saat', '?')}]{ta}{kim} {o.get('ozet', o.get('tip'))}")
+    return "\n".join(satirlar) + "\n"
 
 
 def tg_haber(tur, ad, k):
@@ -374,6 +496,7 @@ def yukle():
 
 
 D = yukle()
+olay_yukle()
 
 
 # ---------- yardımcılar ----------
@@ -495,6 +618,9 @@ def _baglanti_ekle(url, kim, aciklama, sutun=None, ek=None):
     d = {"id": yeni_id(), "tur": "baglanti", "url": url, "ad": baglanti_basligi(url), "boyut": 0,
          "aciklama": aciklama, "kim": kim, "sutun": dosya_sutunu(t, sutun, kim), "zaman": simdi(), **(ek or {})}
     t["dosyalar"].insert(0, d)
+    olay_yaz("baglanti_ekle", "dosya",
+             f"Bağlantı eklendi ({sutun_adi(t, d['sutun'])}): {d['aciklama'] or d['ad']}",
+             kim=kim, id=d["id"], url=url)
     return d
 
 
@@ -532,6 +658,9 @@ def dosya_kaydet_bayt(ad, bayt, kim, aciklama, sutun=None, ek=None):
         d = {"id": did, "ad": ad, "boyut": len(bayt), "aciklama": " ".join(str(aciklama or "").split()),
              "kim": kim, "sutun": dosya_sutunu(t, sutun, kim), "zaman": simdi(), **(ek or {})}
         t["dosyalar"].insert(0, d)
+        olay_yaz("dosya_ekle", "dosya",
+                 f"Dosya yüklendi ({sutun_adi(t, d['sutun'])}): {d['aciklama'] or d['ad']} ({d['ad']})",
+                 kim=kim, id=d["id"], kaynak=(ek or {}).get("kaynak"))
         degisti()
     return d
 
@@ -565,6 +694,61 @@ def sutun_adi(t, sid):
         if s["id"] == sid:
             return s["ad"]
     return None
+
+
+def ajan_sutunu_bul_veya_ac(ad, t):
+    """Kartlı tahtada 'Ajanlar' sütununu bulur; görev tahtasında yoksa (yer varsa) açar."""
+    for s in t["sutunlar"]:
+        if katla(s["ad"]) in ("ajanlar", "ajan"):
+            return s["id"]
+    if ad == "gorev" and len(t["sutunlar"]) < SUTUN_MAX:
+        yeni = {"id": yeni_id(), "ad": "Ajanlar"}
+        t["sutunlar"].append(yeni)
+        sutun_sirala(ad, t)
+        return yeni["id"]
+    for s in t["sutunlar"]:
+        if katla(s["ad"]) == "ortak":
+            return s["id"]
+    if not t["sutunlar"]:
+        raise Hata("Bu tahtada sütun yok")
+    return t["sutunlar"][0]["id"]
+
+
+def sutun_coz(ad, t, hedef, varsayilan_ajan=False):
+    """Sütunu ID ya da Türkçe adla (ör. 'Kişi 1', 'Ajanlar', 'Askıda', 'Bitti') çözer."""
+    h = str(hedef or "").strip()
+    if not h:
+        if varsayilan_ajan:
+            return ajan_sutunu_bul_veya_ac(ad, t)
+        raise Hata("Sütun belirtilmedi")
+    if h in ALT or any(s["id"] == h for s in t["sutunlar"]):
+        return h
+    hk = katla(h)
+    for k, v in ALT_AD.items():
+        if katla(v) == hk or k == hk:
+            return k
+    for s in t["sutunlar"]:
+        if katla(s["ad"]) == hk:
+            return s["id"]
+    if hk in ("ajanlar", "ajan") and ad == "gorev":
+        return ajan_sutunu_bul_veya_ac(ad, t)
+    raise Hata(f"Sütun bulunamadı: {h}")
+
+
+def kart_ara(t, kid=None, ara=None):
+    """Kartı ID ile ya da metin parçasıyla bulur (birden çok eşleşmede hata verir)."""
+    if kid:
+        return kart_bul(t, kid)
+    q = katla(ara)
+    if not q:
+        raise Hata("Kart id ya da arama metni gerekli")
+    eslesen = [k for k in t["kartlar"] if q in katla(k["metin"])]
+    if not eslesen:
+        raise Hata(f"Kart bulunamadı: {ara}")
+    if len(eslesen) > 1:
+        ornek = ", ".join(f"{k['id']}: {kisa(k['metin'], 30)}" for k in eslesen[:4])
+        raise Hata(f"Birden çok kart eşleşti ({len(eslesen)}): {ornek}")
+    return eslesen[0]
 
 
 def kapasite_denetle(t, sid, haric=None):
@@ -664,6 +848,68 @@ def islem(o):
         olay(k, "eklendi", yer=sid)
         tg_haber("yeni", ad, k)
         yerlestir(t, k, sid, None)
+        olay_yaz("kart_ekle", ad, f"Kart eklendi ({sutun_adi(t, sid)}): {k['metin']}" + (f" [{k['tarih']}]" if k.get("tarih") else ""),
+                 id=k["id"], sutun=sutun_adi(t, sid))
+        return {"id": k["id"]}
+
+    elif tip == "ajan_kart_ekle":
+        ad = o.get("tahta") or "gorev"
+        t = kartli(ad)
+        kim = temiz(o.get("kim"), 30, "Ajan adı")
+        hedef_verildi = bool(str(o.get("sutun") or "").strip())
+        sid = sutun_coz(ad, t, o.get("sutun"), varsayilan_ajan=True)
+        if sid in ("bitti", "vazgectik"):
+            raise Hata("Buraya yeni kart yazılmaz, önce ekleyip sonra taşı")
+        kapasite_denetle(t, sid)
+        renk = o.get("renk") if o.get("renk") in KART_RENK else "mavi"
+        metin, b = kart_metni(o)
+        k = {"id": yeni_id(), "metin": temiz(metin, KART_HARF), "renk": renk,
+             "cizili": False, "sutun": sid, "zaman": simdi(), "kaynak": kim}
+        tarih_uygula(k, b)
+        olay(k, "eklendi", yer=sid, ajan=kim)
+        tg_haber("yeni", ad, k)
+        yerlestir(t, k, sid, o.get("sira"))
+        serit_kayit = None
+        if (not hedef_verildi and o.get("serit") is not False) or o.get("serit") is True:
+            ham_serit = " ".join(str(o.get("serit_metin") or o.get("metin") or k["metin"]).split())
+            serit_kayit = serit_ekle({"kim": kim, "metin": ham_serit[:SERIT_HARF], "seviye": o.get("seviye")})
+        olay_yaz("ajan_kart_ekle", ad,
+                 f"Kart eklendi ({sutun_adi(t, sid)}): {k['metin']}" + (f" [{k['tarih']}]" if k.get("tarih") else ""),
+                 kim=kim, id=k["id"], sutun=sutun_adi(t, sid))
+        sonuc = {"id": k["id"], "tahta": ad, "sutun": sid, "sutun_ad": sutun_adi(t, sid)}
+        if serit_kayit:
+            sonuc["serit_id"] = serit_kayit["id"]
+        return sonuc
+
+    elif tip == "ajan_kart_tasi":
+        ad = o.get("tahta") or "gorev"
+        t = kartli(ad)
+        kim = temiz(o.get("kim"), 30, "Ajan adı")
+        k = kart_ara(t, o.get("id"), o.get("ara"))
+        hedef_verildi = bool(str(o.get("sutun") or "").strip())
+        sid = sutun_coz(ad, t, o.get("sutun"), varsayilan_ajan=True)
+        eski = k["sutun"]
+        eski_ad = sutun_adi(t, eski)
+        if sid != eski:
+            kapasite_denetle(t, sid, haric=k["id"])
+        yerlestir(t, k, sid, o.get("sira"))
+        if sid != eski:
+            olay(k, "tasindi", yer=sid, once=eski, ajan=kim)
+            olay_yaz("ajan_kart_tasi", ad, f"Kart taşındı ({eski_ad} → {sutun_adi(t, sid)}): {k['metin']}",
+                     kim=kim, id=k["id"], onceki=eski_ad, sutun=sutun_adi(t, sid))
+        if sid in ("bitti", "vazgectik") and eski != sid:
+            k["kapanis"] = simdi()
+            kapali_kirp(ad, t)
+        elif sid not in ("bitti", "vazgectik"):
+            k.pop("kapanis", None)
+        serit_kayit = None
+        if (not hedef_verildi and o.get("serit") is not False) or o.get("serit") is True:
+            not_yazi = f"Taşındı → {sutun_adi(t, sid)}: {k['metin']}"
+            serit_kayit = serit_ekle({"kim": kim, "metin": not_yazi[:SERIT_HARF], "seviye": o.get("seviye")})
+        sonuc = {"id": k["id"], "tahta": ad, "onceki": eski_ad, "sutun": sid, "sutun_ad": sutun_adi(t, sid)}
+        if serit_kayit:
+            sonuc["serit_id"] = serit_kayit["id"]
+        return sonuc
 
     elif tip == "kart_tasi":
         t = kartli(ad)
@@ -675,6 +921,8 @@ def islem(o):
         yerlestir(t, k, sid, o.get("sira"))
         if sid != eski:
             olay(k, "tasindi", yer=sid, once=eski)
+            olay_yaz("kart_tasi", ad, f"Kart taşındı ({sutun_adi(t, eski)} → {sutun_adi(t, sid)}): {k['metin']}",
+                     id=k["id"], onceki=sutun_adi(t, eski), sutun=sutun_adi(t, sid))
         if sid in ("bitti", "vazgectik") and eski != sid:
             k["kapanis"] = simdi()
             kapali_kirp(ad, t)
@@ -684,11 +932,16 @@ def islem(o):
     elif tip == "kart_duzenle":
         t = kartli(ad)
         k = kart_bul(t, o.get("id"))
+        onceki_m = k["metin"]
         metin, b = kart_metni(o)
         eski_tarih = (k.get("tbas"), k.get("tson"))
         k["metin"] = temiz(metin, KART_HARF)
         tarih_uygula(k, b)
         olay(k, "duzenlendi")
+        olay_yaz("kart_duzenle", ad,
+                 f"Kart düzenlendi ({sutun_adi(t, k['sutun'])}): “{kisa(onceki_m, 35)}” → “{kisa(k['metin'], 35)}”"
+                 + (f" [{k['tarih']}]" if k.get("tarih") else ""),
+                 id=k["id"])
         if (k.get("tbas"), k.get("tson")) != eski_tarih:
             tg_haber("degisti" if eski_tarih[1] else "yeni", ad, k)
 
@@ -702,12 +955,16 @@ def islem(o):
         k = kart_bul(t, o.get("id"))
         k["cizili"] = not k.get("cizili")
         olay(k, "ustu_cizildi" if k["cizili"] else "cizik_kalkti")
+        olay_yaz("kart_ciz", ad,
+                 f"Kart {'tamamlandı (üstü çizildi)' if k['cizili'] else 'geri açıldı'}: {k['metin']}",
+                 id=k["id"])
 
     elif tip == "kart_sil":
         t = kartli(ad)
         k = kart_bul(t, o.get("id"))
         t["kartlar"].remove(k)
         olay(k, "silindi", yer=k["sutun"])
+        olay_yaz("kart_sil", ad, f"Kart silindi ({sutun_adi(t, k['sutun'])}): {k['metin']}", id=k["id"])
         cope({"tur": "kart", "tahta": ad, "kart": k})
         D["arsiv"].append({"tahta": ad, "kart": k, "neden": "silindi", "zaman": simdi()})
 
@@ -715,14 +972,18 @@ def islem(o):
         t = sutunlu(ad)
         if len(t["sutunlar"]) >= SUTUN_MAX:
             raise Hata(f"En çok {SUTUN_MAX} sütun sığar")
-        t["sutunlar"].append({"id": yeni_id(), "ad": temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")})
+        y_ad = temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")
+        t["sutunlar"].append({"id": yeni_id(), "ad": y_ad})
         sutun_sirala(ad, t)
+        olay_yaz("sutun_ekle", ad, f"Sütun eklendi: {y_ad}")
 
     elif tip == "sutun_adi":
         t = sutunlu(ad)
         for s in t["sutunlar"]:
             if s["id"] == o.get("id"):
+                eski_ad = s["ad"]
                 s["ad"] = temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")
+                olay_yaz("sutun_adi", ad, f"Sütun adı değişti: {eski_ad} → {s['ad']}")
                 break
         else:
             raise Hata("Sütun bulunamadı")
@@ -743,6 +1004,7 @@ def islem(o):
         if len(t["sutunlar"]) <= 1:
             raise Hata("Son sütun silinemez")
         t["sutunlar"] = [s for s in t["sutunlar"] if s["id"] != sid]
+        olay_yaz("sutun_sil", ad, f"Sütun silindi: {s_ad}")
 
     elif tip == "cizim_ekle":
         t = tahta(ad)
@@ -824,6 +1086,7 @@ def islem(o):
         if len(a) > ACIKLAMA_HARF:
             raise Hata(f"Açıklama en çok {ACIKLAMA_HARF} harf olabilir")
         d["aciklama"] = a
+        olay_yaz("dosya_aciklama", "dosya", f"Dosya açıklaması güncellendi ({d['ad']}): {a}", id=d["id"])
 
     elif tip == "dosya_tasi":
         t = D["tahtalar"]["dosya"]
@@ -835,17 +1098,20 @@ def islem(o):
         if hedef not in DOSYA_KUTU and not any(s["id"] == hedef for s in t["sutunlar"]):
             raise Hata("Sütun bulunamadı")
         if hedef != d["sutun"]:
+            onceki_ad = DOSYA_KUTU.get(d["sutun"]) or sutun_adi(t, d["sutun"])
             if hedef == "cop" and d["sutun"] != "cop":   # çöpe atmak Geri al ile geri alınabilsin
                 cope({"tur": "dosya_yer", "tahta": "dosya", "id": d["id"], "sutun": d["sutun"]})
             if d["sutun"] not in DOSYA_KUTU:
                 d["onceki"] = d["sutun"]
             d["sutun"] = hedef
+            yeni_ad = DOSYA_KUTU.get(hedef) or sutun_adi(t, hedef)
             ne = {"arsiv": "arsive_kondu", "cop": "cope_atildi"}.get(hedef, "tasindi")
             if hedef in DOSYA_KUTU:
                 d["kutu_zaman"] = simdi()
             else:
                 d.pop("kutu_zaman", None)
             d.setdefault("gecmis", []).append({"ne": ne, "yer": hedef, "zaman": simdi()})
+            olay_yaz("dosya_tasi", "dosya", f"Dosya taşındı ({onceki_ad} → {yeni_ad}): {d['aciklama'] or d['ad']}", id=d["id"])
 
     elif tip == "baglanti_ekle":   # {url, kim, aciklama, sutun}: Drive klasörü vb. dosya gibi sütuna
         d = _baglanti_ekle(o.get("url"), o.get("kim"), o.get("aciklama"), o.get("sutun"))
@@ -855,6 +1121,7 @@ def islem(o):
         t = D["tahtalar"]["dosya"]
         d = dosya_bul(o.get("id"))
         t["dosyalar"].remove(d)
+        olay_yaz("dosya_sil", "dosya", f"Dosya kalıcı silindi: {d['aciklama'] or d['ad']}", id=d["id"])
         cope({"tur": "dosya", "tahta": "dosya", "dosya": d})
         D["arsiv"].append({"tahta": "dosya", "dosya": d, "neden": "silindi", "zaman": simdi()})
 
@@ -876,6 +1143,7 @@ def islem(o):
         olay(k, "eklendi", yer=sid, ajan=s["kim"], ajan_zaman=s["zaman"])
         yerlestir(t, k, sid, o.get("sira"))
         D["serit"].remove(s)
+        olay_yaz("serit_tasi", ad, f"Ajan notu tahtaya alındı ({sutun_adi(t, sid)}): {k['metin']}", kim=s["kim"], id=k["id"])
 
     else:
         raise Hata("Bilinmeyen işlem")
@@ -888,6 +1156,7 @@ def serit_ekle(o):
     s = {"id": yeni_id(), "kim": kim, "metin": metin, "seviye": seviye, "zaman": simdi()}
     D["serit"].insert(0, s)
     del D["serit"][SERIT_MAX:]
+    olay_yaz("serit_ekle", "serit", f"Şerit notu ({seviye}): {metin}", kim=kim, id=s["id"])
     return s
 
 
@@ -1007,7 +1276,7 @@ def dosya_satiri(d):
             f"{saat(d['zaman'])}, {boyut_yazi(d['boyut'])} | /api/dosya/{d['id']}")
 
 
-def metin_ozet():
+def metin_ozet(idler=False):
     satir = [f"# Khipu ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')})",
              "Kartlardaki (tarih: ...) deadline ya da tarih aralığıdır. [x] = üstü çizili (yapıldı sayılır).",
              "Dosya indirmek: GET /api/dosya/<id>. Bağlantılar (Drive klasörü vb.) adresiyle yazılır, içerikleri Khipu'da değil."]
@@ -1023,12 +1292,12 @@ def metin_ozet():
                     continue
                 satir.append(f"### {s['ad']} ({len(ds)})")
                 for d in ds:
-                    satir.append(dosya_satiri(d))
+                    satir.append(dosya_satiri(d) + (f" [id:{d['id']}]" if idler else ""))
             ar = [d for d in t["dosyalar"] if d["sutun"] == "arsiv"]
             if ar:
                 satir.append(f"### Arşiv ({len(ar)})")
                 for d in ar:
-                    satir.append(dosya_satiri(d))
+                    satir.append(dosya_satiri(d) + (f" [id:{d['id']}]" if idler else ""))
             if not any(d["sutun"] != "cop" for d in t["dosyalar"]):
                 satir.append("(boş)")
             continue
@@ -1039,7 +1308,7 @@ def metin_ozet():
                     continue
                 satir.append(f"### {ad} ({len(ks)})")
                 for k in ks:
-                    ek = tarih_ek(k) + (f" (ajan: {k['kaynak']})" if k.get("kaynak") else "")
+                    ek = tarih_ek(k) + (f" (ajan: {k['kaynak']})" if k.get("kaynak") else "") + (f" [id:{k['id']}]" if idler else "")
                     satir.append(f"- {'[x] ' if k.get('cizili') else ''}{k['metin']}{ek}")
         yazilar = [c["metin"] for c in t["cizimler"] if c["tip"] == "yazi"]
         if t["cizimler"]:
@@ -1287,6 +1556,8 @@ def tuval_islem(o):
         _nokta_denetle(ns + yeni)
         ns.extend(yeni)
         _geri_kaydet(ad, oturum, [["ekle", n["id"], None, None] for n in yeni])
+        turler = ", ".join(sorted({n["tur"] for n in yeni}))
+        olay_yaz("karalama_ekle", ad, f"Karalamaya {len(yeni)} nesne eklendi ({turler})")
 
     elif tip == "nesne_guncelle":
         degisim = o.get("degisim")
@@ -1334,6 +1605,7 @@ def tuval_islem(o):
             raise Hata("Zaten silinmiş")
         t["nesneler"] = [n for n in ns if n["id"] not in sil]
         _geri_kaydet(ad, oturum, kayit)
+        olay_yaz("karalama_sil", ad, f"Karalamadan {len(kayit)} nesne silindi")
     return True
 
 
@@ -1490,8 +1762,26 @@ class Isleyici(BaseHTTPRequestHandler):
             with kilit:
                 return self.cevap(200, genel())
         if yol == "/api/metin":
+            q = parse_qs(urlparse(self.path).query)
+            idler = (q.get("id") or [""])[0] in ("1", "true", "evet")
             with kilit:
-                return self.cevap(200, metin_ozet(), "text/plain; charset=utf-8")
+                return self.cevap(200, metin_ozet(idler=idler), "text/plain; charset=utf-8")
+        if yol == "/api/degisiklikler":
+            q = parse_qs(urlparse(self.path).query)
+            ilk = lambda a: (q.get(a) or [None])[0]
+            son_saat = ilk("son_saat")
+            baslangic = ilk("baslangic")
+            tahta_f = ilk("tahta")
+            try:
+                limit = int(ilk("limit") or 50)
+            except ValueError:
+                limit = 50
+            bicim = (ilk("bicim") or "json").lower()
+            with kilit:
+                if bicim == "metin":
+                    return self.cevap(200, degisiklik_metin(son_saat, baslangic, tahta_f, limit), "text/plain; charset=utf-8")
+                liste, toplam = degisiklik_al(son_saat, baslangic, tahta_f, limit)
+                return self.cevap(200, {"toplam": toplam, "gosterilen": len(liste), "olaylar": liste})
         if yol == "/saglik":
             return self.cevap(200, {"ok": True, "surum": D["surum"]})
         if yol == "/api/akis":
@@ -1569,6 +1859,9 @@ class Isleyici(BaseHTTPRequestHandler):
             d = {"id": did, "ad": ad, "boyut": n, "aciklama": aciklama, "kim": kim,
                  "sutun": dosya_sutunu(t, ilk("sutun"), kim), "zaman": simdi()}
             t["dosyalar"].insert(0, d)
+            olay_yaz("dosya_ekle", "dosya",
+                     f"Dosya yüklendi ({sutun_adi(t, d['sutun'])}): {aciklama or ad} ({ad})",
+                     kim=kim, id=did)
             degisti()
         return self.cevap(201, {"ok": True, "id": did})
 
@@ -1626,6 +1919,14 @@ class Isleyici(BaseHTTPRequestHandler):
                     s = serit_ekle(o)
                     degisti()
                     return self.cevap(201, {"ok": True, "id": s["id"]})
+                if yol == "/api/ajan/kart":
+                    sonuc = islem({**o, "tip": "ajan_kart_ekle"})
+                    degisti()
+                    return self.cevap(201, {"ok": True, "surum": D["surum"], **sonuc})
+                if yol == "/api/ajan/tasi":
+                    sonuc = islem({**o, "tip": "ajan_kart_tasi"})
+                    degisti()
+                    return self.cevap(200, {"ok": True, "surum": D["surum"], **sonuc})
             self.cevap(404, {"hata": "yok"})
         except Hata as h:
             self.cevap(400, {"hata": str(h)})

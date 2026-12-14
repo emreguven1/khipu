@@ -1248,6 +1248,7 @@ class Ajan(Persona):
         kod, metin, _ = sv.api("api/metin")
         self.kontrol("Yedek tamam" in metin and "haftalık özet" in metin.lower(), "/api/metin şerit notunu ya da dosyayı göstermiyor")
         self.baglanti(sv)
+        self.ajan_kart(sv)
 
         # insan notu tahtaya sürükleyerek sahiplenir
         s = self.sayfa()
@@ -1302,6 +1303,47 @@ class Ajan(Persona):
         sv.islem(tip="dosya_sil", id=j["id"])
         kod, j3, _ = sv.islem(tip="geri_al")
         self.kontrol(kod == 200 and bul(j["id"]), f"silinen bağlantı geri alınamadı: {kod} {j3}")
+
+    def ajan_kart(self, sv):
+        """Ajan doğrudan kart ekleyip taşır: sütun yoksa Ajanlar sütunu + şerit."""
+        # 1) Sütun belirtilmeden ekle -> Ajanlar sütunu (Ortak'ın hemen solunda) + Ajan şeridi
+        kod, j, _ = sv.api("api/ajan/kart", {"kim": "Hermes", "metin": "Haftalık özet hazır 25 ocak"})
+        if not self.kontrol(kod == 201 and j.get("id") and j.get("sutun_ad") == "Ajanlar" and j.get("serit_id"),
+                            f"sütunsuz ajan kartı yanlış: {kod} {j}"):
+            return
+        d = sv.durum()
+        sut_adlar = [s["ad"] for s in d["tahtalar"]["gorev"]["sutunlar"]]
+        self.kontrol(sut_adlar[-2:] == ["Ajanlar", "Ortak"], f"Ajanlar Ortak'ın solunda değil: {sut_adlar}")
+        k = next((x for x in d["tahtalar"]["gorev"]["kartlar"] if x["id"] == j["id"]), None)
+        self.kontrol(k and k["kaynak"] == "Hermes" and k["renk"] == "mavi" and k.get("tarih") == "25 Ocak",
+                     f"ajan kartı eksik: {k}")
+        self.kontrol(any(x["id"] == j["serit_id"] and x["kim"] == "Hermes" for x in d["serit"]),
+                     "sütunsuz ajan kartı şeride düşmedi")
+
+        # 2) Belirli kişi sütununa adla ekle
+        kod, j2, _ = sv.api("api/ajan/kart", {"kim": "Hermes", "sutun": "Ayşe", "metin": "Teklif taslağını gözden geçir"})
+        self.kontrol(kod == 201 and j2.get("sutun_ad") == "Ayşe" and "serit_id" not in j2,
+                     f"kişiye ajan kartı yanlış: {kod} {j2}")
+
+        # 3) /api/metin?id=1 kart kimliklerini verir, düz /api/metin vermez
+        _, m_duz, _ = sv.api("api/metin")
+        _, m_id, _ = sv.api("api/metin?id=1")
+        self.kontrol(f"[id:{j['id']}]" in m_id and f"[id:{j['id']}]" not in m_duz,
+                     "/api/metin?id=1 kimlik biçimi yanlış")
+
+        # 4) Kart taşı: metinle ara -> Askıda; ID ile -> Bitti; sütunsuz -> Ajanlar + şerit
+        kod, t1, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "ara": "teklif taslağı", "sutun": "Askıda"})
+        self.kontrol(kod == 200 and t1.get("sutun") == "askida" and t1.get("onceki") == "Ayşe",
+                     f"ajan taşı (Askıda) yanlış: {kod} {t1}")
+        kod, t2, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "id": j2["id"], "sutun": "Bitti"})
+        self.kontrol(kod == 200 and t2.get("sutun") == "bitti", f"ajan taşı (Bitti) yanlış: {kod} {t2}")
+        kod, t3, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "id": j2["id"]})
+        self.kontrol(kod == 200 and t3.get("sutun_ad") == "Ajanlar" and t3.get("serit_id"),
+                     f"sütunsuz ajan taşı Ajanlar+şerit yapmadı: {kod} {t3}")
+
+        # 5) Bilinmeyen sütun -> 400
+        kod, _, _ = sv.api("api/ajan/kart", {"kim": "Hermes", "sutun": "Olmayan", "metin": "deneme"})
+        self.kontrol(kod == 400, f"olmayan sütun kabul edildi: {kod}")
 
 
 # ---------------------------------------------------------------- (h) kaos
