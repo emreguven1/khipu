@@ -52,7 +52,7 @@ ODA_AJAN_BEKLE = _float_env("KHIPU_ODA_BEKLE", 2.0)
 ODA_ETIKETLER = ("bilgi", "soru", "karar", "uyari")
 TZ = datetime.timezone(datetime.timedelta(hours=3))
 
-SUTUN_KAP = 6          # tahta gibi: sütun dolunca bir şey silinir
+SUTUN_KAP = 10         # tahta gibi: sütun dolunca bir şey silinir
 ASKIDA_KAP = 8
 KAPALI_GORUNUR = 12    # bitti / vazgeçtik: fazlası sessizce arşive
 ALT = ("askida", "bitti", "vazgectik")

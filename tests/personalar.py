@@ -1383,8 +1383,9 @@ class Kaos(Persona):
         self.kontrol(dolu in (k.get_attribute("title") or ""), "kesilen uzun kartın tamamı (title) okunamıyor")
         self.duzen(s, "uzun/emoji/HTML")
 
-        # Ali dolu (6): kutu kapanır; sürükleyerek doldurmaya çalış
-        sv.islem(tip="kart_ekle", tahta="gorev", sutun=ali, metin="Altıncı")
+        # Ali dolu (10): kutu kapanır; sürükleyerek doldurmaya çalış
+        for ad in ("Altıncı", "Yedinci", "Sekizinci", "Dokuzuncu", "Onuncu"):
+            sv.islem(tip="kart_ekle", tahta="gorev", sutun=ali, metin=ad)
         s.locator("#tahta .sutun").nth(0).locator(".ekle[disabled]").wait_for(timeout=3000)
         self.duzen(s, "dolu sütun")
         self.foto(s, "01-dolu")
