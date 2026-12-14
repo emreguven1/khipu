@@ -15,7 +15,7 @@ Kart yaz, sürükle, üstünü çiz, ok çek; ajanlar (yapay zekâ araçları) a
 | Ortak hedefler | Hedefler ve Aklımızda. Tarih kartın yazısından okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
 | Dosyalar | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: Arşiv / Çöp (30 gün). Bağlantı da konur (ör. Drive klasörü): tarayıcıdan sütuna sürükle ya da `Ctrl+V`; yalnız adres saklanır, `↗` yeni sekmede açar |
 | Karalama | Sonsuz tuval: yapışkan not, şekil, yazı, bağ (ok), kalem, çerçeve |
-| Oda | Ekip üyeleri ve bağlı ajanlar için ortak sohbet odası (`Bilgi`/`Soru`/`Karar`/`Uyarı`, yanıt, `→ Kart`, kota ve duraklatma koruması) |
+| Oda | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, kota ve duraklatma koruması) |
 
 Kartların oluşturulma, taşınma ve silinme zamanları gizli tutulur, ekranda gösterilmez (deadline ile karışmasın diye).
 
@@ -60,6 +60,7 @@ Docker ile: `compose.example.yml`.
 | `TELEGRAM_CHAT_ID` | — | Telegram grubu; jeton `/gizli/telegram_token` dosyasında |
 | `KHIPU_ADRES` | `http://localhost:3003` | Telegram mesajlarındaki bağlantı |
 | `KHIPU_IP_AD` | — | İsteğe bağlı `ip=Ad,ip2=Ad2` eşlemesi (Oda'da göndereni IP'den otomatik tanır; tanımsızsa `Ekip`) |
+| `KHIPU_ODA_BEKLE` | `2` | Oda'da aynı ajanın ardışık mesajları arası en az bekleme süresi (saniye) |
 
 **Güvenlik:** giriş/parola yoktur. Yalnız özel ağa (ör. Tailscale, VPN) bağlayın, internete açmayın.
 
@@ -133,12 +134,13 @@ Ajan notları tahtaya yazılmaz; bir insan notu tahtaya sürükleyerek sahipleni
 
 ## Test (sentetik kullanıcılar)
 
-`tests/personalar.py` dokuz sentetik kullanıcıyı gerçek arayüzde Playwright ile çalıştırır: ilk kez gelen fare
+`tests/personalar.py` on sentetik kullanıcıyı gerçek arayüzde Playwright ile çalıştırır: ilk kez gelen fare
 kullanıcısı, yalnız klavye, 390 px telefon (dokunmatik), aynı anda iki kişi, dosyacı, tarihli hedef yazan, API
-ile çalışan ajan, kaos (uzun yazı, emoji, HTML, sınırlar, geri al zinciri, sunucu yeniden başlatma) ve karalama
-tuvali (not, şekil, aralarında bağ, taşıyınca bağın peşinden gelmesi, yenileyince yerinde kalması).
+ile çalışan ajan, kaos (uzun yazı, emoji, HTML, sınırlar, geri al zinciri, sunucu yeniden başlatma), karalama
+tuvali (not, şekil, aralarında bağ, taşıyınca bağın peşinden gelmesi, yenileyince yerinde kalması) ve oda (tam
+ekran sohbet, IP'den otomatik ad, `@` etiket menüsü, duraklatma/kota koruması, `→ Kart`, 390 px mobil).
 Her biri boş veriyle kendi sunucusunu açar; konsol hatası, düşen istek, kapanan düğme ve kesilen içerik de denetlenir.
-Telegram köprüsü ağa çıkmadan ayrıca denenir: `python tests/telegram_baglanti.py`.
+Ağa çıkmadan çalışan birim ve uçtan uca testler: `python tests/mcp_test.py`, `python tests/hatirlat_test.py` ve `python tests/telegram_baglanti.py`.
 
 ```sh
 pip install playwright && python -m playwright install chromium

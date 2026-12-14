@@ -176,7 +176,7 @@ def main():
         assert kim_res == {"ad": "Ayşe", "tanindi": True}, kim_res
         insan_res = islem_post({"tip": "oda_yaz", "tur": "insan", "metin": "@Hermes devam edebilirsiniz", "etiket": "karar"})
         assert insan_res.get("ajan_zincir") == 0, insan_res
-        r = rpc(26, "tools/call", {"name": "khipu_oda_oku", "arguments": {"kime": "Hermes"}})
+        r = rpc(26, "tools/call", {"name": "khipu_oda_oku", "arguments": {"kime": "@Hermes"}})
         assert not r["result"]["isError"] and "Ayşe" in r["result"]["content"][0]["text"], r
         r = rpc(27, "tools/call", {"name": "khipu_oda_yaz", "arguments": {"metin": "Sayaç sıfırlandı, devam ediyorum", "yanit": oid1}})
         assert not r["result"]["isError"] and "kalan ajan turu: 5" in r["result"]["content"][0]["text"], r

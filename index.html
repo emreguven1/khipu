@@ -327,7 +327,7 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
 #oda-gonder{padding:11px 18px;background:var(--yazi);color:var(--zemin);border-color:var(--yazi);font-size:12.5px;flex:none}
 #oda-gonder:hover{opacity:.88}
 
-.oda-etiket-menu{position:absolute;left:0;bottom:calc(100% + 6px);min-width:220px;max-width:340px;max-height:220px;overflow-y:auto;
+.oda-etiket-menu{position:absolute;left:0;bottom:calc(100% + 6px);min-width:min(220px,100%);max-width:min(340px,100%);max-height:220px;overflow-y:auto;
   background:var(--kagit);border:1px solid var(--yazi);border-radius:2px;padding:4px;display:none;flex-direction:column;gap:2px;z-index:20}
 .oda-etiket-menu.acik{display:flex}
 .oda-etiket-oge{display:flex;align-items:center;justify-content:space-between;gap:12px;border:none;background:none;text-align:left;
@@ -367,6 +367,7 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
   .dcip button,.dcip a{padding:5px 8px}
   .dosya .x,.sk .x{font-size:17px;padding:6px 9px}
   .oda-aks{opacity:1}
+  .oda-aks button{padding:5px 8px;font-size:12px}
 }
 </style>
 </head>
@@ -899,11 +900,11 @@ function odaMenuGuncelle() {
   const aranan = es[1].toLocaleLowerCase("tr");
   const adaylar = odaKatilimcilar().filter(u => !aranan || u.ad.toLocaleLowerCase("tr").includes(aranan));
   if (!adaylar.length) return odaMenuKapat();
-  odaMenu = {acik: true, bas: pos - es[1].length - 1, son: pos, adaylar, idx: Math.min(odaMenu.idx, adaylar.length - 1)};
+  odaMenu = {acik: true, bas: pos - es[1].length - 1, son: pos, adaylar, idx: Math.max(0, Math.min(odaMenu.idx, adaylar.length - 1))};
   menu.replaceChildren(...adaylar.map((u, i) => el("button", {
     type: "button",
     class: "oda-etiket-oge" + (u.ajan ? " ajan" : "") + (i === odaMenu.idx ? " secili" : ""),
-    onmousedown: e => { e.preventDefault(); odaMenuSec(u.ad); }
+    onpointerdown: e => { e.preventDefault(); odaMenuSec(u.ad); }
   }, el("span", {class: "ad", text: "@" + u.ad}), el("span", {class: "tur", text: u.ajan ? "ajan" : "ekip"}))));
   menu.classList.add("acik");
 }
@@ -1440,7 +1441,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape" && D && D.tahtalar[aktif].kartli) { mod = "kart"; ciz(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); geriAl(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey || !D) return;
-  // tek tuş kısayolları: 1–4 sekme, K L O Y S araç, N yeni not
+  // tek tuş kısayolları: 1–5 sekme, K L O Y S araç, N yeni not
   const tus = e.key.toLocaleLowerCase("tr");
   const sekmeler = SEKMELER.filter(([k]) => D.tahtalar[k]);
   if (/^[1-9]$/.test(tus) && sekmeler[+tus - 1]) { e.preventDefault(); return sekmeSec(sekmeler[+tus - 1][0]); }

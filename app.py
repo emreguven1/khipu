@@ -37,7 +37,17 @@ ODA_MAX = 2000
 ODA_EKRAN = 80
 ODA_HARF = 1200
 ODA_AJAN_TUR_MAX = 6
-ODA_AJAN_BEKLE = float(os.environ.get("KHIPU_ODA_BEKLE", "2"))
+def _float_env(ad, varsayilan):
+    ham = os.environ.get(ad)
+    if ham is None or not str(ham).strip():
+        return varsayilan
+    try:
+        return max(0.0, float(ham))
+    except ValueError:
+        return varsayilan
+
+
+ODA_AJAN_BEKLE = _float_env("KHIPU_ODA_BEKLE", 2.0)
 ODA_ETIKETLER = ("bilgi", "soru", "karar", "uyari")
 TZ = datetime.timezone(datetime.timedelta(hours=3))
 
@@ -99,7 +109,10 @@ IP_AD_HARITA = _ip_harita_yukle()
 
 
 def istemci_ad(ip):
-    ad = IP_AD_HARITA.get(str(ip or "").strip())
+    ham = str(ip or "").strip()
+    if ham.startswith("::ffff:"):
+        ham = ham[7:]
+    ad = IP_AD_HARITA.get(ham)
     return (ad, True) if ad else ("Ekip", False)
 TG_AKTIF = False      # khipu_tg açınca True
 TG_BEKLEYEN = {}      # kart id -> {"z", "tur": yeni|degisti, "tahta"}: Telegram'a bildirilecek tarihler
@@ -577,7 +590,7 @@ def oda_mesaj_ekle(o):
         if tanindi:
             kim = ip_ad
         else:
-            ham_kim = " ".join(str(o.get("kim") or "").split())[:30]
+            ham_kim = " ".join("".join(c for c in str(o.get("kim") or "") if ord(c) >= 32).split())[:30]
             kim = ham_kim or "Ekip"
     else:
         kim = temiz(o.get("kim"), 30, "Gönderen")
@@ -613,7 +626,7 @@ def oda_mesaj_ekle(o):
             if om == metin and (simdi_f - oz) < 60:
                 raise Hata("Aynı mesaj az önce gönderildi (tekrar engellendi)")
             if ODA_AJAN_BEKLE > 0 and (simdi_f - oz) < ODA_AJAN_BEKLE:
-                raise Hata(f"Çok hızlı mesaj gönderildi; {int(ODA_AJAN_BEKLE)} sn bekle")
+                raise Hata(f"Çok hızlı mesaj gönderildi; {ODA_AJAN_BEKLE:g} sn bekle")
         _ODA_SON_ZAMAN[anahtar] = (simdi_f, metin)
         ayar["ajan_zincir"] = int(ayar.get("ajan_zincir", 0)) + 1
     else:
@@ -657,15 +670,16 @@ def oda_al(limit=20, son_id=None, kime=None, etiket=None):
                 break
     dilim = ODA[bas:]
     if kime:
-        hk = katla(kime)
-        dilim = [
-            m for m in dilim
-            if katla(m.get("kim")) != hk
-            and (
-                katla(m.get("kime")) in ("", "herkes", hk)
-                or f"@{hk}" in katla(m.get("metin"))
-            )
-        ]
+        hk = katla(str(kime).lstrip("@"))
+        if hk:
+            dilim = [
+                m for m in dilim
+                if katla(m.get("kim")) != hk
+                and (
+                    katla(m.get("kime")) in ("", "herkes", hk)
+                    or f"@{hk}" in katla(m.get("metin"))
+                )
+            ]
     if etiket and etiket in ODA_ETIKETLER:
         dilim = [m for m in dilim if m.get("etiket") == etiket]
     lim = max(1, min(100, int(limit or 20)))

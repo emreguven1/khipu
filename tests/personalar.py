@@ -44,17 +44,18 @@ def bos_port():
 class Sunucu:
     acik = set()   # yarıda kesilen çalıştırmada açık sunucu kalmasın
 
-    def __init__(self, cikti, ad):
+    def __init__(self, cikti, ad, ek_env=None):
         self.port = bos_port()
         self.veri = tempfile.mkdtemp(prefix=f"khipu-{ad}-")
         self.gunluk_yolu = os.path.join(cikti, f"sunucu-{ad}.log")
         self.gunluk = open(self.gunluk_yolu, "a", encoding="utf-8")
         self.p = None
+        self.ek_env = dict(ek_env or {})
         self.url = f"http://127.0.0.1:{self.port}/"
 
     def baslat(self):
         env = dict(os.environ, PANO_VERI=self.veri, PANO_PORT=str(self.port), PANO_ADRES="127.0.0.1",
-                   PYTHONUTF8="1", KHIPU_KISILER=KISILER, KHIPU_EKIP="DENEME", TELEGRAM_CHAT_ID="")
+                   PYTHONUTF8="1", KHIPU_KISILER=KISILER, KHIPU_EKIP="DENEME", TELEGRAM_CHAT_ID="", **self.ek_env)
         ek = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
         self.p = subprocess.Popen([sys.executable, "-u", os.path.join(KOK, "app.py")], cwd=KOK, env=env,
                                   stdout=self.gunluk, stderr=subprocess.STDOUT, **ek)
@@ -145,7 +146,7 @@ DUZEN_JS = r"""
     return x2 > x1 + 1 && y2 > y1 + 1 ? {x1, y1, x2, y2} : null;
   };
   // 1) tıklanabilir şeyin üstünü başka bir şey kapatıyor mu
-  for (const e of document.querySelectorAll("header button, .arac-bar button, #tahta button, #tahta a, #tahta input, aside button")) {
+  for (const e of document.querySelectorAll("header button, .arac-bar button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
     if (!gorunur(e)) continue;
     const g = gorunen(e); if (!g) continue;
     const x = (g.x1 + g.x2) / 2, y = (g.y1 + g.y2) / 2;
@@ -175,7 +176,7 @@ DUZEN_JS = r"""
     const h = parseFloat(getComputedStyle(e).fontSize) * (e.getBoundingClientRect().height / e.offsetHeight || 1);
     if (h < 9) sonuc.kucukYazi.push(ad(e).slice(0, 30) + " " + h.toFixed(1) + "px");
   }
-  for (const e of document.querySelectorAll("#tahta button, header button, .arac-bar button")) {
+  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button")) {
     if (!gorunur(e) || !gorunen(e)) continue;
     const r = e.getBoundingClientRect();
     if (Math.min(r.width, r.height) < 19.5) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
@@ -189,11 +190,12 @@ DUZEN_JS = r"""
 class Persona:
     ad = "?"
     baslik = "?"
+    sunucu_env = {}
 
     def __init__(self, pw, tarayici, cikti, goster):
         self.pw, self.tarayici, self.cikti, self.goster = pw, tarayici, cikti, goster
         self.basarisiz, self.ux, self.notlar = [], [], []
-        self.sunucu = Sunucu(cikti, self.ad)
+        self.sunucu = Sunucu(cikti, self.ad, ek_env=self.sunucu_env)
         self.sayfalar = []
         self.yanitlar = []      # prompt/confirm sırası: (tür, değer)
         self.dialoglar = []
@@ -1604,7 +1606,181 @@ class Karalama(Persona):
         self.kontrol(s.locator("#cizim-araclari").is_visible(), "kartlı sekmede eski çizim araçları görünmüyor")
 
 
-PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos, Karalama]
+# ---------------------------------------------------------------- (j) oda (5. sekme)
+
+class Oda(Persona):
+    ad = "oda"
+    baslik = "Oda: tam ekran sohbet, IP tanıma, @ menüsü, duraklatma, → Kart ve 390px mobil"
+    sunucu_env = {"KHIPU_IP_AD": "127.0.0.1=Ayşe", "KHIPU_ODA_BEKLE": "0"}
+
+    def oda_mesajlar(self):
+        return self.sunucu.durum().get("oda", [])
+
+    def senaryo(self):
+        sv = self.sunucu
+        s = self.sayfa()
+
+        # 1) 5. sekme + kısayol (5) + tam ekran görünüm + IP'den otomatik ad tanıma
+        kod, kim, _ = sv.api("api/kim")
+        self.kontrol(kod == 200 and kim == {"ad": "Ayşe", "tanindi": True}, f"/api/kim yanlış: {kod} {kim}")
+        s.locator("body").click(position={"x": 5, "y": 300})
+        s.keyboard.press("5")
+        self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Oda").count() == 1, "5 tuşu Oda sekmesini açmadı")
+        self.kontrol(s.locator("#oda-ekran.on").is_visible(), "Oda tam ekran alanı görünmüyor")
+        self.kontrol(not s.locator("#tahta").is_visible(), "Oda'da eski #tahta hâlâ görünüyor")
+        self.kontrol(not s.locator("#cizim-araclari").is_visible(), "Oda'da çizim araçları gizlenmedi")
+        self.kontrol(s.locator("#oda-araclar.on").is_visible(), "Oda üst araç çubuğu görünmüyor")
+        self.kontrol(not s.locator("#geri").is_visible(), "Oda'da Geri al düğmesi gizlenmedi")
+        sahne_b = self.kutu(s.locator("#sahne"))
+        oda_b = self.kutu(s.locator("#oda-ekran"))
+        self.kontrol(oda_b["width"] >= sahne_b["width"] - 2 and oda_b["height"] >= sahne_b["height"] - 2,
+                     f"Oda tam ekran doldurmuyor: oda={oda_b}, sahne={sahne_b}")
+        self.kontrol(self.bekle(lambda: "Ayşe olarak yaz" in (s.locator("#oda-gir").get_attribute("placeholder") or "")),
+                     "IP'den tanınan ad yazma kutusu ipucunda görünmüyor")
+        self.kontrol(s.locator(".oda-bos").is_visible(), "boş Oda karşılama yazısı görünmüyor")
+        self.duzen(s, "oda boş")
+        self.foto(s, "01-bos")
+
+        # 2) @ etiket menüsü (açılma, süzme, Enter ile seçim) + IP'den otomatik gönderen
+        gir = s.locator("#oda-gir")
+        gir.click()
+        s.keyboard.type("@")
+        menu = s.locator("#oda-etiket-menu.acik")
+        self.kontrol(self.bekle(lambda: menu.is_visible()), "@ yazınca etiket menüsü açılmadı")
+        menu_txt = menu.inner_text()
+        self.kontrol("Hermes" in menu_txt and "Ali" in menu_txt and "Ayşe" in menu_txt,
+                     f"@ menüsü katılımcıları eksik: {menu_txt!r}")
+        s.keyboard.type("her")
+        self.kontrol(self.bekle(lambda: menu.locator(".oda-etiket-oge").count() == 1), "@her süzmesi çalışmadı")
+        s.keyboard.press("Enter")
+        self.kontrol(not menu.is_visible(), "@ seçimi sonrası menü kapanmadı")
+        self.kontrol(gir.input_value() == "@Hermes ", f"@ seçimi yanlış eklendi: {gir.input_value()!r}")
+        s.keyboard.type("API şemasını gözden geçirebilir misin?")
+        s.keyboard.press("Enter")
+        self.kontrol(self.bekle(lambda: len(self.oda_mesajlar()) == 1), "Oda mesajı gönderilmedi")
+        ilk = self.oda_mesajlar()[0]
+        self.kontrol(ilk["kim"] == "Ayşe" and ilk["tur"] == "insan" and ilk["kime"] == "Hermes",
+                     f"IP tanıma veya @kime çıkarımı yanlış: {ilk}")
+        self.kontrol(s.locator(".oda-msj .oda-mention", has_text="@Hermes").count() == 1,
+                     "@Hermes metin içinde vurgulanmadı")
+
+        # 3) Ajan yanıtı (/api/oda) + canlı SSE + Yanıtla + insan mesajıyla sayaç sıfırlama
+        kod, aj, _ = sv.api("api/oda", {
+            "kim": "Hermes", "tur": "ajan", "kime": "Ayşe", "etiket": "karar",
+            "metin": "Şema onaylandı 25 ocak https://example.com/sema",
+        })
+        self.kontrol(kod == 201 and aj.get("ajan_zincir") == 1, f"ajan Oda mesajı başarısız: {kod} {aj}")
+        aj_msj = s.locator(f".oda-msj.ajan.e-karar[data-oid='{aj['id']}']")
+        aj_msj.wait_for()
+        self.kontrol(aj_msj.locator(".oda-etk.karar", has_text="Karar").count() == 1, "Karar etiketi görünmüyor")
+        self.kontrol(aj_msj.locator("a[href='https://example.com/sema']").count() == 1, "Oda linki tıklanabilir değil")
+        self.kontrol("1/6" in s.locator("#oda-tur").inner_text(), f"ajan tur sayacı 1/6 değil: {s.locator('#oda-tur').inner_text()}")
+
+        aj_msj.hover()
+        aj_msj.locator(".oda-aks button", has_text="Yanıtla").click()
+        self.kontrol(s.locator("#oda-yanit-bar.acik").is_visible(), "Yanıtla çubuğu açılmadı")
+        s.keyboard.type("Harika, teşekkürler!")
+        s.locator("#oda-gonder").click()
+        self.kontrol(self.bekle(lambda: s.locator(".oda-alinti", has_text="Hermes").count() == 1),
+                     "yanıt alıntısı ekranda görünmüyor")
+        self.kontrol(self.bekle(lambda: "0/6" in s.locator("#oda-tur").inner_text()),
+                     "insan mesajı ajan tur sayacını sıfırlamadı")
+        self.foto(s, "02-sohbet")
+
+        # 4) Duraklatma ve 6-tur kota koruması
+        dur = s.locator("#oda-duraklat")
+        dur.click()
+        self.kontrol(self.bekle(lambda: "Devam ettir" in (dur.text_content() or "")), "Duraklat düğmesi Devam ettir olmadı")
+        self.kontrol(s.locator("#oda-tur.durdu").count() == 1, "duraklatma uyarısı #oda-tur'da görünmüyor")
+        self.kontrol(s.locator("#sekmeler .sekme", has_text="Oda").locator(".rozet.kritik").count() == 1,
+                     "duraklatılınca Oda sekmesinde ! rozeti çıkmadı")
+        kod_eng, j_eng, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "Duraklatılmışken gitmemeli"})
+        self.kontrol(kod_eng == 400 and "duraklatıldı" in str(j_eng).lower(),
+                     f"duraklatılmışken ajan engellenmedi: {kod_eng} {j_eng}")
+        self.foto(s, "03-duraklat")
+
+        dur.click()
+        self.kontrol(self.bekle(lambda: "Duraklat" in (dur.text_content() or "")), "Devam ettir oda kilidini açmadı")
+        self.kontrol(s.locator("#sekmeler .sekme", has_text="Oda").locator(".rozet.kritik").count() == 0,
+                     "devam ettirilince ! rozeti kalkmadı")
+
+        # 6 ardışık ajan mesajı -> kota kilidi -> Devam ettir ile aç
+        for i in range(1, 7):
+            k_i, _, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "metin": f"Kota turu {i}"})
+            self.kontrol(k_i == 201, f"kota turu {i} beklenmedik hata: {k_i}")
+        self.kontrol(self.bekle(lambda: "6/6" in (s.locator("#oda-tur").text_content() or "") and "Devam ettir" in (dur.text_content() or "")),
+                     "6 ajan turunda kota kilidi UI'da görünmedi")
+        k_7, j_7, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "7. tur engellenmeli"})
+        self.kontrol(k_7 == 400 and "kota" in str(j_7).lower(), f"7. ajan turu engellenmedi: {k_7} {j_7}")
+        dur.click()
+        self.kontrol(self.bekle(lambda: "0/6" in s.locator("#oda-tur").inner_text()), "Devam ettir kota sayacını sıfırlamadı")
+
+        # 5) → Kart: Oda mesajını Ajanlar sütununa kart yap
+        aj_msj = s.locator(f".oda-msj[data-oid='{aj['id']}']")
+        aj_msj.hover()
+        aj_msj.locator(".oda-aks button", has_text="→ Kart").click()
+        self.kontrol(self.bildirim(s, "ajanlar"), "→ Kart sonrası bildirim çıkmadı")
+        s.keyboard.press("1")
+        self.kontrol(self.bekle(lambda: any(x["ad"] == "Ajanlar" for x in sv.durum()["tahtalar"]["gorev"]["sutunlar"])),
+                     "→ Kart Ajanlar sütununu oluşturmadı")
+        kart = self.kart_bul("Şema onaylandı")
+        self.kontrol(kart is not None and kart.get("kaynak") == "Hermes" and kart.get("tarih") == "25 Ocak",
+                     f"→ Kart beklenen kartı üretmedi: {kart}")
+
+        # 6) Mesaj silme + sayfa yenilemede kalıcılık
+        s.keyboard.press("5")
+        s.locator("#oda-ekran.on").wait_for()
+        once_n = len(self.oda_mesajlar())
+        son_msj = s.locator(".oda-msj").last
+        son_msj.hover()
+        son_msj.locator(".oda-aks button.sil").click()
+        self.kontrol(self.bekle(lambda: len(self.oda_mesajlar()) == once_n - 1), "Oda mesajı silinemedi")
+        self.duzen(s, "oda dolu")
+        s.reload(wait_until="domcontentloaded")
+        s.wait_for_selector("#baglanti.canli", state="attached")
+        if s.locator("#sekmeler .sekme.on", has_text="Oda").count() == 0:
+            s.locator("#sekmeler .sekme", has_text="Oda").click()
+        self.kontrol(self.bekle(lambda: s.locator(".oda-msj").count() == once_n - 1),
+                     "yenileyince Oda mesajları kalıcı gelmedi")
+
+        # 7) 390px mobil görünüm: taşmama, sekmeler, dokunmatik düğmeler ve @ menüsü
+        m = self.sayfa(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)
+        m.locator("#sekmeler .sekme", has_text="Oda").tap()
+        m.locator("#oda-ekran.on").wait_for()
+        r = self.duzen(m, "oda mobil")
+        self.kontrol(not r["yatayTasma"], "390px mobilde Oda sayfası yana taşıyor")
+        for sek in m.locator("#sekmeler .sekme").all():
+            g = sek.bounding_box()
+            self.kontrol(g and g["x"] >= 0 and g["x"] + g["width"] <= 391, f"390px mobilde sekme taşıyor: {sek.inner_text()}")
+        for sel, isim in (("#oda-gir", "yazma kutusu"), ("#oda-gonder", "Gönder düğmesi"), ("#oda-duraklat", "Duraklat düğmesi")):
+            g = self.kutu(m.locator(sel))
+            self.kontrol(g["x"] >= 0 and g["x"] + g["width"] <= 391, f"390px mobilde {isim} taşıyor: {g}")
+        aks_btn = m.locator(".oda-msj").first.locator(".oda-aks button", has_text="→ Kart")
+        aks_op = float(m.locator(".oda-msj").first.locator(".oda-aks").evaluate("e => getComputedStyle(e).opacity"))
+        self.kontrol(aks_op >= 0.99, f"dokunmatikte .oda-aks görünür değil (opacity={aks_op})")
+        ag = self.kutu(aks_btn)
+        self.kontrol(ag["x"] + ag["width"] <= 391, f"390px mobilde → Kart düğmesi taşıyor: {ag}")
+
+        # Mobilde @ menüsü taşmadan açılır ve dokunarak seçilir
+        mgir = m.locator("#oda-gir")
+        mgir.scroll_into_view_if_needed()
+        mgir.tap()
+        m.keyboard.type("@")
+        mmenu = m.locator("#oda-etiket-menu.acik")
+        self.kontrol(self.bekle(lambda: mmenu.is_visible()), "mobilde @ menüsü açılmadı")
+        mmg = self.kutu(mmenu)
+        self.kontrol(mmg["x"] >= 0 and mmg["x"] + mmg["width"] <= 391, f"390px mobilde @ menüsü taşıyor: {mmg}")
+        mmenu.locator(".oda-etiket-oge", has_text="@Hermes").tap()
+        self.kontrol(self.bekle(lambda: mgir.input_value() == "@Hermes "),
+                     f"mobilde @ menü seçimi çalışmadı: {mgir.input_value()!r}")
+        m.keyboard.type("mobilden selam")
+        m.locator("#oda-gonder").tap()
+        self.kontrol(self.bekle(lambda: any("mobilden selam" in x["metin"] for x in self.oda_mesajlar())),
+                     "mobilde Oda mesajı gönderilemedi")
+        self.foto(m, "04-mobil")
+
+
+PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos, Karalama, Oda]
 
 
 @atexit.register
