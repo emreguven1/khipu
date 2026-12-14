@@ -11,9 +11,9 @@ services:
     ports:
       - "100.x.y.z:3003:3003"          # özel ağ adresi
     volumes:
-      - ./app:/app:ro                 # app.py, khipu_tg.py, index.html, karalama.js
-      - ./veri:/veri                  # durum + yüklenen dosyalar
-      - ./gizli:/gizli:ro             # telegram_token (isteğe bağlı)
+      - ./app:/app:ro                  # app.py, khipu_tg.py, index.html, karalama.js
+      - ./veri:/veri                   # durum (pano.json, kota.json) + yüklenen dosyalar
+      - ./gizli:/gizli:ro              # telegram_token, kota_jeton (isteğe bağlı)
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       KHIPU_KISILER: "Ali,Ayşe,Can"
@@ -21,6 +21,10 @@ services:
       # TELEGRAM_CHAT_ID: "-100..."
       # KHIPU_ADRES: "http://100.x.y.z:3003"
       # KHIPU_IP_AD: "100.x.y.1=Ali,100.x.y.2=Ayşe,100.x.y.3=Can"
-      # KHIPU_ODA_BEKLE: "2"          # Oda'da ajan mesajları arası en az bekleme (saniye)
+      # KHIPU_ODA_BEKLE: "2"           # Oda'da aynı ajanın ardışık mesajları arası en az bekleme (sn)
+      # Ortak kota izleme barı (yalnız çalışma zamanı yapılandırması; kod deposuna hesap adı koymayın):
+      # KHIPU_KOTA_HESAPLAR: "claude-1:claude:Claude-1,claude-2:claude:Claude-2,agy-1:antigravity:Gemini-1,codex-1:codex:Codex-1"
+      # KHIPU_KOTA_JETON_DOSYA: "/gizli/kota_jeton"   # veya doğrudan KHIPU_KOTA_JETON: "uzun-rastgele-jeton"
+      # KHIPU_KOTA_BAYAT_SN: "900"     # bu süre (sn) boyunca güncelleme gelmezse "bilinmiyor" görünür
     mem_limit: 128m
     pids_limit: 128

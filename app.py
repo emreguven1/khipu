@@ -6,8 +6,11 @@ değişiklikler tüm açık ekranlara SSE ile anında gider. Ajanlar yalnız
 şeride yazar (POST /api/serit), tahtayı düz metin okur (GET /api/metin).
 """
 import datetime
+import hmac
 from html import escape as html_kacis
+import ipaddress
 import json
+import math
 import os
 import queue
 import re
@@ -83,6 +86,90 @@ COP_MAX = 30
 DOSYA_KUTU = {"arsiv": "Arşiv", "cop": "Çöp"}   # dosyalar için alt kutular
 COP_GUN = 30                                 # çöp kutusundaki dosya bu kadar gün sonra kalıcı silinir
 GUNLUK_TUT = 30
+ARSIV_MAX = 500
+SSE_MAX = 64
+SAYFA_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "object-src 'none'"
+)
+
+KOTA_DOSYA = os.path.join(VERI, "kota.json")
+KOTA_MAX_GOVDE = 32 * 1024
+KOTA_MAX_HESAP = 32
+KOTA_EK_MAX = 4
+KOTA_BAYAT_SN = max(1, int(_float_env("KHIPU_KOTA_BAYAT_SN", 900)))
+KOTA_SAGLAYICILAR = ("claude", "antigravity", "codex")
+KOTA_SAGLAYICI_ES = {
+    "claude": "claude",
+    "anthropic": "claude",
+    "antigravity": "antigravity",
+    "gemini": "antigravity",
+    "agy": "antigravity",
+    "codex": "codex",
+    "openai": "codex",
+    "chatgpt": "codex",
+}
+KOTA_SAGLAYICI_SIRA = {"claude": 0, "antigravity": 1, "codex": 2}
+KOTA_DURUMLAR = ("ok", "bilinmiyor")
+KOTA_NEDENLER = frozenset({
+    "auth_expired", "rate_limited", "probe_failed", "offline", "stale", "unsupported", "unknown",
+    "cevrimdisi", "yetkisiz", "limit", "zaman_asimi", "desteklenmiyor", "hata",
+})
+KOTA_ID_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+KOTA_GIZLI_RX = re.compile(
+    r"(@|"
+    r"\beyJ[A-Za-z0-9_-]{6,}|"
+    r"\bsk-[A-Za-z0-9_-]{6,}|"
+    r"\bya29\.[A-Za-z0-9._-]{6,}|"
+    r"\bAIza[A-Za-z0-9_-]{8,}|"
+    r"\bghp_[A-Za-z0-9]{8,}|"
+    r"\bxox[baprs]-|"
+    r"\bBearer\s+\S+|"
+    r"\bbot\d+:[A-Za-z0-9_-]{8,}|"
+    r"\b(?:\d{1,3}\.){3}\d{1,3}\b)"
+)
+KOTA_HESAP_ALANLAR = frozenset({
+    "id", "etiket", "saglayici", "sira", "durum", "neden",
+    "bes_saat", "haftalik", "ek_pencereler", "guncellendi",
+})
+KOTA_PENCERE_ALANLAR = frozenset({"kalan", "sifirlama"})
+KOTA_EK_ALANLAR = frozenset({"ad", "kalan", "sifirlama"})
+KOTA_TAILSCALE_AGLAR = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+KOTA = {}
+KOTA_ONKAYIT = {}
+_KOTA_SON_GORUNUM = None
+kota_kayit_kilit = threading.Lock()
+
+
+def _kota_jeton_yukle():
+    val = (os.environ.get("KHIPU_KOTA_JETON") or os.environ.get("KHIPU_KOTA_TOKEN") or "").strip()
+    if val:
+        return val
+    for env_ad in ("KHIPU_KOTA_JETON_DOSYA", "KHIPU_KOTA_TOKEN_DOSYA"):
+        yol = (os.environ.get(env_ad) or "").strip()
+        if yol and os.path.isfile(yol):
+            try:
+                with open(yol, encoding="utf-8") as f:
+                    v = f.read().strip()
+                    if v:
+                        return v
+            except OSError:
+                pass
+    return ""
+
+
+KOTA_JETON = _kota_jeton_yukle()
+KOTA_ACIK = os.environ.get("KHIPU_KOTA_ACIK", "").strip().lower() in ("1", "true", "evet")
 
 kilit = threading.RLock()
 dinleyiciler = set()
@@ -537,6 +624,9 @@ def gocur(d):
                 except Hata:
                     pass
             k.setdefault("gecmis", [{"ne": "eklendi", "z": k.get("zaman", simdi()), "yer": k["sutun"]}])
+    arsiv = d.setdefault("arsiv", [])
+    if len(arsiv) > ARSIV_MAX:
+        del arsiv[:-ARSIV_MAX]
     return d
 
 
@@ -706,9 +796,491 @@ def oda_metin(limit=20, son_id=None, kime=None, etiket=None):
     return "\n".join(satirlar) + "\n"
 
 
+# ---------- ortak kota izleme (salt-okunur) ----------
+
+def _kota_gizli_var_mi(s):
+    return bool(KOTA_GIZLI_RX.search(str(s or "")))
+
+
+def _kota_temiz_metin(v, max_len, ne):
+    if not isinstance(v, str):
+        raise Hata(f"{ne} metin olmalı")
+    s = "".join(c for c in v if ord(c) >= 32)
+    s = " ".join(s.split())
+    if not s:
+        raise Hata(f"{ne} boş olamaz")
+    if len(s) > max_len:
+        raise Hata(f"{ne} en çok {max_len} harf olabilir")
+    if _kota_gizli_var_mi(s):
+        raise Hata(f"{ne} içinde e-posta, IP ya da gizli anahtar olamaz")
+    return s
+
+
+def _kota_yuzde(v, ne="kalan", bos_izin=False):
+    if v is None:
+        if bos_izin:
+            return None
+        raise Hata(f"{ne} boş olamaz")
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise Hata(f"{ne} sayı olmalı")
+    f = float(v)
+    if not math.isfinite(f):
+        raise Hata(f"{ne} sonlu sayı olmalı")
+    return int(round(max(0.0, min(100.0, f))))
+
+
+def _kota_zaman_coz(v):
+    """Epoch saniye veya ISO-8601 metnini epoch int'e çevirir; epoch-0/geçersiz -> None."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, bool):
+        raise Hata("sifirlama geçersiz")
+    if isinstance(v, (int, float)):
+        f = float(v)
+        if not math.isfinite(f):
+            raise Hata("sifirlama geçersiz")
+        z = int(f)
+        if z > 10**12:
+            z = z // 1000
+        return z if z >= 86400 else None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        try:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            z = int(dt.timestamp())
+            return z if z >= 86400 else None
+        except ValueError:
+            raise Hata("sifirlama zaman biçimi bozuk")
+    raise Hata("sifirlama geçersiz")
+
+
+def _kota_pencere_denetle(p, ne):
+    if p is None:
+        return None
+    if not isinstance(p, dict):
+        raise Hata(f"{ne} nesne olmalı")
+    bilinmeyen = set(p.keys()) - KOTA_PENCERE_ALANLAR
+    if bilinmeyen:
+        raise Hata(f"{ne} içinde bilinmeyen alan: {', '.join(sorted(bilinmeyen))}")
+    if "kalan" not in p:
+        raise Hata(f"{ne}.kalan gerekli")
+    return {
+        "kalan": _kota_yuzde(p.get("kalan"), f"{ne}.kalan"),
+        "sifirlama": _kota_zaman_coz(p.get("sifirlama")),
+    }
+
+
+def _kota_ek_denetle(liste):
+    if liste is None:
+        return []
+    if not isinstance(liste, list):
+        raise Hata("ek_pencereler liste olmalı")
+    if len(liste) > KOTA_EK_MAX:
+        raise Hata(f"ek_pencereler en çok {KOTA_EK_MAX} öğe olabilir")
+    sonuc = []
+    for o in liste:
+        if not isinstance(o, dict):
+            raise Hata("ek_pencereler öğesi nesne olmalı")
+        bilinmeyen = set(o.keys()) - KOTA_EK_ALANLAR
+        if bilinmeyen:
+            raise Hata(f"ek_pencereler içinde bilinmeyen alan: {', '.join(sorted(bilinmeyen))}")
+        sonuc.append({
+            "ad": _kota_temiz_metin(o.get("ad"), 24, "ek_pencereler.ad"),
+            "kalan": _kota_yuzde(o.get("kalan"), "ek_pencereler.kalan", bos_izin=True),
+            "sifirlama": _kota_zaman_coz(o.get("sifirlama")),
+        })
+    return sonuc
+
+
+def kota_hesap_denetle(o, mevcut=None):
+    """Tek bir kota hesabını sıkı şema/enum/gizli-sızıntı kurallarıyla doğrular."""
+    if not isinstance(o, dict):
+        raise Hata("Hesap nesne olmalı")
+    bilinmeyen = set(o.keys()) - KOTA_HESAP_ALANLAR
+    if bilinmeyen:
+        raise Hata(f"Bilinmeyen alan: {', '.join(sorted(bilinmeyen))}")
+    aid = o.get("id")
+    if not isinstance(aid, str) or not KOTA_ID_RX.fullmatch(aid):
+        raise Hata("Geçersiz hesap id (yalnız küçük harf, rakam, - ve _, en çok 32 harf)")
+
+    ham_sag = o.get("saglayici")
+    if ham_sag is None and mevcut:
+        saglayici = mevcut["saglayici"]
+    else:
+        if not isinstance(ham_sag, str):
+            raise Hata("saglayici gerekli")
+        saglayici = KOTA_SAGLAYICI_ES.get(ham_sag.strip().lower())
+        if not saglayici:
+            raise Hata("Geçersiz saglayici (claude, antigravity, codex)")
+
+    if "etiket" in o and o.get("etiket") is not None:
+        etiket = _kota_temiz_metin(o.get("etiket"), 24, "etiket")
+    elif mevcut:
+        etiket = mevcut["etiket"]
+    else:
+        raise Hata("etiket gerekli")
+
+    if "sira" in o and o.get("sira") is not None:
+        sr = o.get("sira")
+        if isinstance(sr, bool) or not isinstance(sr, int) or not (0 <= sr <= 9999):
+            raise Hata("sira 0..9999 arası tam sayı olmalı")
+        sira = sr
+    elif mevcut:
+        sira = mevcut["sira"]
+    else:
+        sira = (KOTA_SAGLAYICI_SIRA.get(saglayici, 9) + 1) * 100
+
+    durum = o.get("durum", "ok")
+    if durum not in KOTA_DURUMLAR:
+        raise Hata("durum 'ok' veya 'bilinmiyor' olmalı")
+
+    neden = o.get("neden")
+    if neden is not None:
+        if not isinstance(neden, str):
+            raise Hata("neden metin olmalı")
+        neden = neden.strip().lower()
+        if not neden:
+            neden = None
+        elif _kota_gizli_var_mi(neden) or neden not in KOTA_NEDENLER:
+            raise Hata("Geçersiz neden kodu")
+
+    bes_saat = _kota_pencere_denetle(o.get("bes_saat"), "bes_saat")
+    haftalik = _kota_pencere_denetle(o.get("haftalik"), "haftalik")
+    ek_pencereler = _kota_ek_denetle(o.get("ek_pencereler"))
+
+    if "guncellendi" in o:
+        g_ham = o.get("guncellendi")
+        if g_ham is None:
+            guncellendi = None
+        else:
+            if isinstance(g_ham, bool) or not isinstance(g_ham, (int, float)) or not math.isfinite(float(g_ham)):
+                raise Hata("guncellendi geçersiz")
+            guncellendi = max(0, min(simdi() + 60, int(g_ham)))
+    else:
+        guncellendi = simdi() if durum == "ok" else (mevcut.get("guncellendi") if mevcut else None)
+
+    return {
+        "id": aid,
+        "etiket": etiket,
+        "saglayici": saglayici,
+        "sira": sira,
+        "durum": durum,
+        "neden": neden,
+        "bes_saat": bes_saat,
+        "haftalik": haftalik,
+        "ek_pencereler": ek_pencereler,
+        "guncellendi": guncellendi,
+    }
+
+
+def _kota_onkayit_coz(ham):
+    """KHIPU_KOTA_HESAPLAR ortam değişkenini (JSON listesi veya id:saglayici:etiket,...) çözer."""
+    ham = str(ham or "").strip()
+    if not ham:
+        return {}
+    sonuc = {}
+    if ham.startswith("["):
+        try:
+            liste = json.loads(ham)
+        except ValueError:
+            return {}
+        if not isinstance(liste, list):
+            return {}
+        for idx, o in enumerate(liste[:KOTA_MAX_HESAP]):
+            if not isinstance(o, dict):
+                continue
+            kopya = {
+                "id": o.get("id"),
+                "saglayici": o.get("saglayici"),
+                "etiket": o.get("etiket") or o.get("id"),
+                "sira": o.get("sira", (idx + 1) * 10),
+                "durum": "bilinmiyor",
+                "neden": None,
+                "bes_saat": None,
+                "haftalik": None,
+                "ek_pencereler": [],
+                "guncellendi": None,
+            }
+            try:
+                h = kota_hesap_denetle(kopya)
+                sonuc[h["id"]] = h
+            except Hata:
+                pass
+        return sonuc
+
+    for idx, parca in enumerate(ham.split(",")):
+        parca = parca.strip()
+        if not parca or len(sonuc) >= KOTA_MAX_HESAP:
+            continue
+        bol = [x.strip() for x in parca.split(":")]
+        if len(bol) < 2:
+            continue
+        aid, sag = bol[0], bol[1]
+        etiket = bol[2] if len(bol) >= 3 and bol[2] else aid
+        sira = (idx + 1) * 10
+        if len(bol) >= 4 and bol[3].isdigit():
+            sira = int(bol[3])
+        try:
+            h = kota_hesap_denetle({
+                "id": aid,
+                "saglayici": sag,
+                "etiket": etiket,
+                "sira": sira,
+                "durum": "bilinmiyor",
+                "neden": None,
+                "bes_saat": None,
+                "haftalik": None,
+                "ek_pencereler": [],
+                "guncellendi": None,
+            })
+            sonuc[h["id"]] = h
+        except Hata:
+            pass
+    return sonuc
+
+
+def _kota_sirali_hesaplar():
+    return sorted(
+        KOTA.values(),
+        key=lambda a: (a.get("sira", 999), KOTA_SAGLAYICI_SIRA.get(a.get("saglayici"), 9), a.get("id", "")),
+    )
+
+
+def _kota_gorunum_imza():
+    return json.dumps(_kota_sirali_hesaplar(), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def kota_yukle():
+    global _KOTA_SON_GORUNUM
+    KOTA_ONKAYIT.clear()
+    KOTA_ONKAYIT.update(_kota_onkayit_coz(os.environ.get("KHIPU_KOTA_HESAPLAR", "")))
+    KOTA.clear()
+    for aid, h in KOTA_ONKAYIT.items():
+        KOTA[aid] = dict(h)
+    if os.path.exists(KOTA_DOSYA):
+        try:
+            with open(KOTA_DOSYA, encoding="utf-8") as f:
+                kayitli = json.load(f)
+            liste = kayitli.get("hesaplar") if isinstance(kayitli, dict) else kayitli
+            if isinstance(liste, list):
+                for o in liste:
+                    if not isinstance(o, dict):
+                        continue
+                    aid = o.get("id")
+                    if aid not in KOTA and len(KOTA) >= KOTA_MAX_HESAP:
+                        continue
+                    mevcut = KOTA_ONKAYIT.get(aid) or KOTA.get(aid)
+                    try:
+                        h = kota_hesap_denetle(o, mevcut=mevcut)
+                        if aid in KOTA_ONKAYIT:
+                            h["sira"] = KOTA_ONKAYIT[aid]["sira"]
+                        KOTA[h["id"]] = h
+                    except Hata:
+                        pass
+        except (OSError, ValueError):
+            pass
+    _KOTA_SON_GORUNUM = _kota_gorunum_imza()
+
+
+def kota_kaydet():
+    with kota_kayit_kilit:
+        with kilit:
+            veri = json.dumps({"hesaplar": _kota_sirali_hesaplar()}, ensure_ascii=False, separators=(",", ":"))
+        try:
+            os.makedirs(VERI, exist_ok=True)
+            gecici = KOTA_DOSYA + ".gecici"
+            with open(gecici, "w", encoding="utf-8") as f:
+                f.write(veri)
+            os.replace(gecici, KOTA_DOSYA)
+        except OSError:
+            pass
+
+
+def kota_etkin(hesap, simdi_z=None, bayat_sn=None):
+    """Hesabın etkin kalan yüzdesi ve engelleyici sıfırlama zamanını hesaplar.
+
+    Haftalık kota %0 ise 5 saatlik kota yüksek görünse bile etkin kalan %0'a
+    bastırılır ve engelleyici sıfırlama haftalık sıfırlama zamanı olur.
+    """
+    simdi_z = simdi() if simdi_z is None else int(simdi_z)
+    bayat_sn = KOTA_BAYAT_SN if bayat_sn is None else int(bayat_sn)
+    gunc = hesap.get("guncellendi")
+    if hesap.get("durum") != "ok" or not gunc or (simdi_z - gunc) > bayat_sn:
+        bayat = bool(hesap.get("durum") == "ok" and gunc and (simdi_z - gunc) > bayat_sn)
+        return {
+            "durum": "bilinmiyor",
+            "bayat": bayat,
+            "kalan": None,
+            "sifirlama": None,
+            "haftalik_kilit": False,
+        }
+    b = hesap.get("bes_saat")
+    h = hesap.get("haftalik")
+    if h is not None and h.get("kalan") == 0:
+        h_rst = h.get("sifirlama")
+        b_rst = b.get("sifirlama") if b else None
+        if h_rst is not None and (b_rst is None or b_rst <= h_rst):
+            rst = h_rst
+        else:
+            rst = b_rst if b_rst is not None else h_rst
+        return {
+            "durum": "ok",
+            "bayat": False,
+            "kalan": 0,
+            "sifirlama": rst,
+            "haftalik_kilit": True,
+        }
+    adaylar = [w for w in (b, h) if w is not None and w.get("kalan") is not None]
+    if not adaylar:
+        return {
+            "durum": "ok",
+            "bayat": False,
+            "kalan": None,
+            "sifirlama": None,
+            "haftalik_kilit": False,
+        }
+    dar = min(adaylar, key=lambda w: (w["kalan"], w["sifirlama"] if w.get("sifirlama") is not None else 10**18))
+    return {
+        "durum": "ok",
+        "bayat": False,
+        "kalan": dar["kalan"],
+        "sifirlama": dar.get("sifirlama"),
+        "haftalik_kilit": False,
+    }
+
+
+def kota_genel():
+    return {
+        "sunucu_z": simdi(),
+        "bayat_sn": KOTA_BAYAT_SN,
+        "hesaplar": [dict(a) for a in _kota_sirali_hesaplar()],
+    }
+
+
+def kota_metin():
+    sim_z = simdi()
+    bas = f"# Khipu Kota ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')})"
+    hesaplar = _kota_sirali_hesaplar()
+    if not hesaplar:
+        return f"{bas}\n\n(Tanımlı kota hesabı yok.)\n"
+    satirlar = [bas, f"Bayatlama eşiği: {KOTA_BAYAT_SN} sn", ""]
+    for h in hesaplar:
+        etk = kota_etkin(h, simdi_z=sim_z, bayat_sn=KOTA_BAYAT_SN)
+        if etk["durum"] != "ok":
+            neden = "bayat" if etk["bayat"] else (h.get("neden") or "bilinmiyor")
+            satirlar.append(f"- [{h['saglayici']}] {h['etiket']} ({h['id']}): bilinmiyor ({neden})")
+            continue
+        parca = []
+        if h.get("bes_saat") is not None:
+            b = h["bes_saat"]
+            ek = f" (sıfırlama {saat(b['sifirlama'])})" if b.get("sifirlama") else ""
+            parca.append(f"5s: %{b['kalan']}{ek}")
+        if h.get("haftalik") is not None:
+            hf = h["haftalik"]
+            ek = f" (sıfırlama {saat(hf['sifirlama'])})" if hf.get("sifirlama") else ""
+            parca.append(f"7g: %{hf['kalan']}{ek}")
+        for ekp in h.get("ek_pencereler") or []:
+            if ekp.get("kalan") is not None:
+                parca.append(f"{ekp['ad']}: %{ekp['kalan']}")
+        kilit_not = " [haftalık tükendi -> %0]" if etk["haftalik_kilit"] else ""
+        etk_yuz = f"%{etk['kalan']}" if etk["kalan"] is not None else "—"
+        detay = " | ".join(parca) if parca else "pencere yok"
+        satirlar.append(f"- [{h['saglayici']}] {h['etiket']} ({h['id']}): {etk_yuz}{kilit_not} ({detay})")
+    return "\n".join(satirlar) + "\n"
+
+
+def kota_yayinla():
+    """Görünür kota görüntüsü değiştiyse SSE'ye yayınlar; D['surum'] ve kirli dokunulmaz."""
+    global _KOTA_SON_GORUNUM
+    imza = _kota_gorunum_imza()
+    if imza == _KOTA_SON_GORUNUM:
+        return False
+    _KOTA_SON_GORUNUM = imza
+    veri = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
+    for q in list(dinleyiciler):
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            q.put_nowait(veri)
+        except queue.Full:
+            pass
+    return True
+
+
+def kota_guncelle(o):
+    """POST /api/kota gövdesini doğrular, birleştirir veya değiştirir, kalıcı kaydeder."""
+    if not isinstance(o, dict):
+        raise Hata("JSON nesnesi bekleniyor")
+    if "hesaplar" in o or "mod" in o:
+        bilinmeyen = set(o.keys()) - {"mod", "hesaplar"}
+        if bilinmeyen:
+            raise Hata(f"Bilinmeyen alan: {', '.join(sorted(bilinmeyen))}")
+        mod = o.get("mod", "birlestir")
+        if mod not in ("birlestir", "degistir"):
+            raise Hata("mod 'birlestir' veya 'degistir' olmalı")
+        liste = o.get("hesaplar")
+        if not isinstance(liste, list):
+            raise Hata("hesaplar liste olmalı")
+        if mod == "birlestir" and not liste:
+            raise Hata("hesaplar boş olamaz")
+    else:
+        mod = "birlestir"
+        liste = [o]
+
+    if len(liste) > KOTA_MAX_HESAP:
+        raise Hata(f"En çok {KOTA_MAX_HESAP} hesap gönderilebilir")
+
+    if mod == "degistir":
+        yeni_harita = {aid: dict(h) for aid, h in KOTA_ONKAYIT.items()}
+    else:
+        yeni_harita = {aid: dict(h) for aid, h in KOTA.items()}
+
+    gorulen = set()
+    for oge in liste:
+        if not isinstance(oge, dict):
+            raise Hata("Hesap nesne olmalı")
+        aid = oge.get("id")
+        if isinstance(aid, str) and aid in gorulen:
+            raise Hata(f"Yinelenen hesap id: {aid}")
+        mevcut = yeni_harita.get(aid) if isinstance(aid, str) else None
+        h = kota_hesap_denetle(oge, mevcut=mevcut)
+        if h["id"] in KOTA_ONKAYIT and "sira" not in oge:
+            h["sira"] = KOTA_ONKAYIT[h["id"]]["sira"]
+        if h["id"] not in yeni_harita and len(yeni_harita) >= KOTA_MAX_HESAP:
+            raise Hata(f"En çok {KOTA_MAX_HESAP} hesap saklanabilir")
+        yeni_harita[h["id"]] = h
+        gorulen.add(h["id"])
+
+    KOTA.clear()
+    KOTA.update(yeni_harita)
+    degisti_mi = kota_yayinla()
+    return {"degisti": degisti_mi}
+
+
+def kota_ip_izinli(ip_str):
+    """Loopback (127.0.0.0/8, ::1) veya Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) mi?"""
+    ham = str(ip_str or "").strip()
+    if ham.startswith("::ffff:"):
+        ham = ham[7:]
+    try:
+        addr = ipaddress.ip_address(ham)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    return any(addr in ag for ag in KOTA_TAILSCALE_AGLAR if addr.version == ag.version)
+
+
 D = yukle()
 olay_yukle()
 oda_yukle()
+kota_yukle()
 
 
 # ---------- yardımcılar ----------
@@ -859,7 +1431,7 @@ def alan_denetle(n):
 def dosya_kaydet_bayt(ad, bayt, kim, aciklama, sutun=None, ek=None):
     """Bellekteki dosyayı kaydeder (Telegram). Tarayıcı/ajan yüklemesi akışla gelir: dosya_al."""
     alan_denetle(len(bayt))
-    ad = os.path.basename(str(ad).replace("\\", "/")).strip()[:150] or "dosya"
+    ad = "".join(c for c in os.path.basename(str(ad).replace("\\", "/")) if ord(c) >= 32).strip()[:150] or "dosya"
     os.makedirs(DOSYA_DIZIN, exist_ok=True)
     did = yeni_id()
     with open(dosya_yolu(did) + ".part", "wb") as f:
@@ -986,6 +1558,12 @@ def yerlestir(t, kart, sid, sira):
         liste.insert(liste.index(hedef[max(0, sira)]), kart)
 
 
+def arsive_ekle(kayit):
+    D["arsiv"].append(kayit)
+    if len(D["arsiv"]) > ARSIV_MAX:
+        del D["arsiv"][:-ARSIV_MAX]
+
+
 def kapali_kirp(ad, t):
     for sid in ("bitti", "vazgectik"):
         ks = [k for k in t["kartlar"] if k["sutun"] == sid]
@@ -994,7 +1572,7 @@ def kapali_kirp(ad, t):
             for k in sorted(ks, key=lambda k: k.get("kapanis", 0))[:fazla]:
                 t["kartlar"].remove(k)
                 olay(k, "arsivlendi")
-                D["arsiv"].append({"tahta": ad, "kart": k, "neden": "eski", "zaman": simdi()})
+                arsive_ekle({"tahta": ad, "kart": k, "neden": "eski", "zaman": simdi()})
 
 
 def cope(oge):
@@ -1178,7 +1756,7 @@ def islem(o):
         olay(k, "silindi", yer=k["sutun"])
         olay_yaz("kart_sil", ad, f"Kart silindi ({sutun_adi(t, k['sutun'])}): {k['metin']}", id=k["id"])
         cope({"tur": "kart", "tahta": ad, "kart": k})
-        D["arsiv"].append({"tahta": ad, "kart": k, "neden": "silindi", "zaman": simdi()})
+        arsive_ekle({"tahta": ad, "kart": k, "neden": "silindi", "zaman": simdi()})
 
     elif tip == "sutun_ekle":
         t = sutunlu(ad)
@@ -1335,7 +1913,7 @@ def islem(o):
         t["dosyalar"].remove(d)
         olay_yaz("dosya_sil", "dosya", f"Dosya kalıcı silindi: {d['aciklama'] or d['ad']}", id=d["id"])
         cope({"tur": "dosya", "tahta": "dosya", "dosya": d})
-        D["arsiv"].append({"tahta": "dosya", "dosya": d, "neden": "silindi", "zaman": simdi()})
+        arsive_ekle({"tahta": "dosya", "dosya": d, "neden": "silindi", "zaman": simdi()})
 
     elif tip == "serit_sil":
         D["serit"] = [s for s in D["serit"] if s["id"] != o.get("id")]
@@ -1437,6 +2015,7 @@ def genel():
         "oda": ODA[-ODA_EKRAN:],
         "oda_toplam": len(ODA),
         "oda_ayar": D.get("oda_ayar") or {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX},
+        "kota": kota_genel(),
         "cop_sayisi": len(D["cop"]),
         "sinir": {"sutun": SUTUN_KAP, "askida": ASKIDA_KAP, "kart_harf": KART_HARF,
                   "sutun_max": SUTUN_MAX, "yazi_harf": YAZI_HARF, "tarih_harf": TARIH_HARF,
@@ -1507,7 +2086,7 @@ def cop_kutusu_temizle():
     for d in eski:
         t["dosyalar"].remove(d)
         diskten_sil(d)
-        D["arsiv"].append({"tahta": "dosya", "dosya": d, "neden": "copte_suresi_doldu", "zaman": simdi()})
+        arsive_ekle({"tahta": "dosya", "dosya": d, "neden": "copte_suresi_doldu", "zaman": simdi()})
     return bool(eski)
 
 
@@ -2068,6 +2647,7 @@ tuval_gocur()
 class Isleyici(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "pano/1"
+    timeout = 30
 
     def log_message(self, *a):
         pass
@@ -2075,10 +2655,10 @@ class Isleyici(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
-        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
-            pass   # karşı taraf bağlantıyı kapattı: günlüğü Traceback ile doldurma
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError):
+            pass   # karşı taraf bağlantıyı kapattı veya zaman aşımı: günlüğü Traceback ile doldurma
 
-    def cevap(self, kod, govde, tur="application/json; charset=utf-8"):
+    def cevap(self, kod, govde, tur="application/json; charset=utf-8", ek_baslik=None):
         if isinstance(govde, (dict, list)):
             govde = json.dumps(govde, ensure_ascii=False)
         b = govde.encode("utf-8") if isinstance(govde, str) else govde
@@ -2086,14 +2666,64 @@ class Isleyici(BaseHTTPRequestHandler):
         self.send_header("Content-Type", tur)
         self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if ek_baslik:
+            for k, v in ek_baslik.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(b)
 
-    def govde(self):
+    def _csrf_denetle(self):
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs == "cross-site":
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if origin.lower() == "null":
+            return False
+        host_hdr = (self.headers.get("Host") or "").strip()
+        if not host_hdr:
+            return False
+        try:
+            op = urlparse(origin)
+            hp = urlparse("http://" + host_hdr)
+            if op.scheme not in ("http", "https") or not op.hostname or not hp.hostname:
+                return False
+            if op.hostname.lower() != hp.hostname.lower():
+                return False
+            varsayilan_port = 443 if op.scheme == "https" else 80
+            o_port = op.port or varsayilan_port
+            h_port = hp.port or varsayilan_port
+            return o_port == h_port
+        except ValueError:
+            return False
+
+    def _kota_yetki_denetle(self):
+        """POST /api/kota için (izinli, kod, mesaj) döndürür."""
+        if KOTA_JETON:
+            gelen = ""
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                gelen = auth[7:].strip()
+            if not gelen:
+                gelen = (self.headers.get("X-Kota-Jeton") or self.headers.get("X-Khipu-Kota-Token") or "").strip()
+            if not gelen or not hmac.compare_digest(gelen, KOTA_JETON):
+                return False, 401, "Yetkisiz kota isteği"
+            return True, 200, ""
+        if KOTA_ACIK:
+            return True, 200, ""
+        if not kota_ip_izinli(self.client_address[0]):
+            return False, 403, "Kota yazma yalnız yerel ağ veya Tailscale üzerinden yapılabilir"
+        return True, 200, ""
+
+    def govde(self, max_boyut=MAX_GOVDE):
         n = int(self.headers.get("Content-Length") or 0)
         if n < 0:
             raise Hata("İstek bozuk (Content-Length)")
-        if n > MAX_GOVDE:
+        if n > max_boyut:
             raise Hata("İstek çok büyük")
         try:
             return json.loads(self.rfile.read(n) or b"{}")
@@ -2105,13 +2735,20 @@ class Isleyici(BaseHTTPRequestHandler):
         if yol in ("/", "/index.html"):
             with open(os.path.join(STATIK, "index.html"), "rb") as f:
                 sayfa = f.read().replace(b"__EKIP__", html_kacis(EKIP).encode())
-                return self.cevap(200, sayfa, "text/html; charset=utf-8")
+                return self.cevap(200, sayfa, "text/html; charset=utf-8", ek_baslik={"Content-Security-Policy": SAYFA_CSP})
         if yol == "/karalama.js":   # karalama tuvalinin istemcisi
             with open(os.path.join(STATIK, "karalama.js"), "rb") as f:
                 return self.cevap(200, f.read(), "text/javascript; charset=utf-8")
         if yol == "/api/durum":
             with kilit:
                 return self.cevap(200, genel())
+        if yol == "/api/kota":
+            q = parse_qs(urlparse(self.path).query)
+            bicim = ((q.get("bicim") or ["json"])[0] or "json").lower()
+            with kilit:
+                if bicim == "metin":
+                    return self.cevap(200, kota_metin(), "text/plain; charset=utf-8")
+                return self.cevap(200, kota_genel())
         if yol == "/api/metin":
             q = parse_qs(urlparse(self.path).query)
             idler = (q.get("id") or [""])[0] in ("1", "true", "evet")
@@ -2169,6 +2806,8 @@ class Isleyici(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(os.path.getsize(yol)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         self.end_headers()
         with open(yol, "rb") as f:
@@ -2179,12 +2818,22 @@ class Isleyici(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query)
         ilk = lambda a: (q.get(a) or [""])[0]
         tahta_ad = ilk("tahta") or "karalama"
-        ad = os.path.basename(ilk("ad").replace("\\", "/")).strip()[:120] or "gorsel"
+        ad = "".join(c for c in os.path.basename(ilk("ad").replace("\\", "/")) if ord(c) >= 32).strip()[:120] or "gorsel"
         kim = " ".join(ilk("kim").split())[:30] or "Ajan"
         metin = _yazi(ilk("metin"), NESNE_HARF, "Görsel açıklaması")
         n = int(self.headers.get("Content-Length") or -1)
         if n <= 0 or n > TUVAL_GORSEL_MAX:
             raise Hata(f"Görsel boyutu geçersiz (en çok {TUVAL_GORSEL_MAX // (1024 * 1024)} MB)")
+        alan_denetle(n)
+        with kilit:
+            t_on = _tuval(tahta_ad)
+            if not t_on:
+                raise Hata("Tuval tahtası bulunamadı")
+            if len(t_on["nesneler"]) >= NESNE_MAX:
+                raise Hata(f"Tuvalde en çok {NESNE_MAX} nesne sığar")
+        if ilk("x") != "" and ilk("y") != "":
+            _sayi(ilk("x"), -TUVAL_SINIR, TUVAL_SINIR)
+            _sayi(ilk("y"), -TUVAL_SINIR, TUVAL_SINIR)
         bayt = self.rfile.read(n)
         if len(bayt) != n:
             raise Hata("Görsel yüklemesi yarıda kesildi")
@@ -2202,40 +2851,55 @@ class Isleyici(BaseHTTPRequestHandler):
         os.makedirs(TUVAL_GORSEL_DIZIN, exist_ok=True)
         gecici = os.path.join(TUVAL_GORSEL_DIZIN, gid + uz + ".part")
         hedef = os.path.join(TUVAL_GORSEL_DIZIN, gid + uz)
-        with open(gecici, "wb") as f:
-            f.write(bayt)
-        os.replace(gecici, hedef)
-        with kilit:
-            t = _tuval(tahta_ad)
-            if not t:
-                raise Hata("Tuval tahtası bulunamadı")
-            ns = t["nesneler"]
-            if len(ns) >= NESNE_MAX:
-                raise Hata(f"Tuvalde en çok {NESNE_MAX} nesne sığar")
-            if ilk("x") != "" and ilk("y") != "":
-                x = _sayi(ilk("x"), -TUVAL_SINIR, TUVAL_SINIR)
-                y = _sayi(ilk("y"), -TUVAL_SINIR, TUVAL_SINIR)
-            elif ns:
-                kutular = [u for u in ns if "x" in u and "y" in u]
-                if kutular:
-                    x = _sayi(max(u["x"] + u.get("w", 240) for u in kutular) + 40, -TUVAL_SINIR, TUVAL_SINIR)
-                    y = _sayi(min(u["y"] for u in kutular), -TUVAL_SINIR, TUVAL_SINIR)
+        try:
+            with open(gecici, "wb") as f:
+                f.write(bayt)
+            os.replace(gecici, hedef)
+        except BaseException:
+            for p_sil in (gecici, hedef):
+                try:
+                    os.remove(p_sil)
+                except OSError:
+                    pass
+            raise
+        try:
+            with kilit:
+                t = _tuval(tahta_ad)
+                if not t:
+                    raise Hata("Tuval tahtası bulunamadı")
+                ns = t["nesneler"]
+                if len(ns) >= NESNE_MAX:
+                    raise Hata(f"Tuvalde en çok {NESNE_MAX} nesne sığar")
+                if ilk("x") != "" and ilk("y") != "":
+                    x = _sayi(ilk("x"), -TUVAL_SINIR, TUVAL_SINIR)
+                    y = _sayi(ilk("y"), -TUVAL_SINIR, TUVAL_SINIR)
+                elif ns:
+                    kutular = [u for u in ns if "x" in u and "y" in u]
+                    if kutular:
+                        x = _sayi(max(u["x"] + u.get("w", 240) for u in kutular) + 40, -TUVAL_SINIR, TUVAL_SINIR)
+                        y = _sayi(min(u["y"] for u in kutular), -TUVAL_SINIR, TUVAL_SINIR)
+                    else:
+                        x, y = 80, 80
                 else:
                     x, y = 80, 80
-            else:
-                x, y = 80, 80
-            nid = yeni_id()
-            z = simdi()
-            nesne = {
-                "id": nid, "tur": "gorsel", "renk": "gri", "x": x, "y": y, "w": w, "h": h,
-                "gorsel_id": gid, "ad": ad, "metin": metin, "eklendi": z, "degisti": z,
-            }
-            ns.append(nesne)
-            _geri_kaydet(tahta_ad, None, [["ekle", nid, None, len(ns) - 1]])
-            olay_yaz("karalama_gorsel", tahta_ad,
-                     f"Karalamaya görsel eklendi: {metin or ad} ({w}×{h})", kim=kim, id=nid)
-            degisti()
-            surum = D["surum"]
+                nid = yeni_id()
+                z = simdi()
+                nesne = {
+                    "id": nid, "tur": "gorsel", "renk": "gri", "x": x, "y": y, "w": w, "h": h,
+                    "gorsel_id": gid, "ad": ad, "metin": metin, "eklendi": z, "degisti": z,
+                }
+                ns.append(nesne)
+                _geri_kaydet(tahta_ad, None, [["ekle", nid, None, len(ns) - 1]])
+                olay_yaz("karalama_gorsel", tahta_ad,
+                         f"Karalamaya görsel eklendi: {metin or ad} ({w}×{h})", kim=kim, id=nid)
+                degisti()
+                surum = D["surum"]
+        except BaseException:
+            try:
+                os.remove(hedef)
+            except OSError:
+                pass
+            raise
         return self.cevap(201, {"ok": True, "surum": surum, "id": nid, "gorsel_id": gid, "w": w, "h": h, "x": x, "y": y})
 
     def dosya_ver(self, did, indir=False):
@@ -2267,6 +2931,8 @@ class Isleyici(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(os.path.getsize(yol)))
         self.send_header("Content-Disposition", f"{'inline' if tur and not indir else 'attachment'}; filename*=UTF-8''{quote(d['ad'])}")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "sandbox")
         self.end_headers()
         with open(yol, "rb") as f:
@@ -2276,7 +2942,7 @@ class Isleyici(BaseHTTPRequestHandler):
         """POST /api/dosya?ad=..&kim=..&aciklama=..[&sutun=..], gövde = dosyanın kendisi."""
         q = parse_qs(urlparse(self.path).query)
         ilk = lambda a: (q.get(a) or [""])[0]
-        ad = os.path.basename(ilk("ad").replace("\\", "/")).strip()[:150] or "dosya"
+        ad = "".join(c for c in os.path.basename(ilk("ad").replace("\\", "/")) if ord(c) >= 32).strip()[:150] or "dosya"
         kim = " ".join(ilk("kim").split())[:30] or "?"
         aciklama = " ".join(ilk("aciklama").split())
         if len(aciklama) > ACIKLAMA_HARF:
@@ -2314,17 +2980,24 @@ class Isleyici(BaseHTTPRequestHandler):
         return self.cevap(201, {"ok": True, "id": did})
 
     def akis(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
         q = queue.Queue(maxsize=1)
         with kilit:
+            if len(dinleyiciler) >= SSE_MAX:
+                return self.cevap(503, {"hata": "Çok fazla canlı bağlantı"})
             ilk = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
             dinleyiciler.add(q)
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
             self.wfile.write(f"retry: 2000\ndata: {ilk}\n\n".encode("utf-8"))
             self.wfile.flush()
             while True:
@@ -2341,6 +3014,41 @@ class Isleyici(BaseHTTPRequestHandler):
 
     def do_POST(self):
         yol = urlparse(self.path).path
+        if not self._csrf_denetle():
+            self.close_connection = True
+            return self.cevap(403, {"hata": "Çapraz kaynak POST isteği reddedildi"})
+        if yol == "/api/kota":
+            izinli, kod, mesaj = self._kota_yetki_denetle()
+            if not izinli:
+                self.close_connection = True
+                return self.cevap(kod, {"hata": mesaj})
+            ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ct != "application/json":
+                self.close_connection = True
+                return self.cevap(415, {"hata": "Content-Type application/json olmalı"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                return self.cevap(400, {"hata": "İstek bozuk (Content-Length)"})
+            if n < 0:
+                self.close_connection = True
+                return self.cevap(400, {"hata": "İstek bozuk (Content-Length)"})
+            if n > KOTA_MAX_GOVDE:
+                self.close_connection = True
+                return self.cevap(413, {"hata": "Kota gövdesi çok büyük (en çok 32 KB)"})
+            try:
+                ham = self.rfile.read(n)
+                o = json.loads(ham or b"{}")
+                with kilit:
+                    sonuc = kota_guncelle(o)
+                    yanit = {"ok": True, "hesap_sayisi": len(KOTA), "degisti": sonuc["degisti"], "kota": kota_genel()}
+                kota_kaydet()
+                return self.cevap(200, yanit)
+            except Hata as h:
+                return self.cevap(400, {"hata": str(h)})
+            except ValueError:
+                return self.cevap(400, {"hata": "JSON bekleniyor"})
         if yol == "/api/dosya":
             try:
                 return self.dosya_al()
@@ -2365,6 +3073,10 @@ class Isleyici(BaseHTTPRequestHandler):
             except OSError:
                 self.close_connection = True
                 return
+        ct_genel = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ct_genel in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data"):
+            self.close_connection = True
+            return self.cevap(415, {"hata": "JSON istekleri için Content-Type application/json olmalı"})
         try:
             o = self.govde()
             if not isinstance(o, dict):

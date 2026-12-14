@@ -146,7 +146,7 @@ DUZEN_JS = r"""
     return x2 > x1 + 1 && y2 > y1 + 1 ? {x1, y1, x2, y2} : null;
   };
   // 1) tıklanabilir şeyin üstünü başka bir şey kapatıyor mu
-  for (const e of document.querySelectorAll("header button, .arac-bar button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
+  for (const e of document.querySelectorAll("header button, .arac-bar button, #kota-bar button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
     if (!gorunur(e)) continue;
     const g = gorunen(e); if (!g) continue;
     const x = (g.x1 + g.x2) / 2, y = (g.y1 + g.y2) / 2;
@@ -176,7 +176,7 @@ DUZEN_JS = r"""
     const h = parseFloat(getComputedStyle(e).fontSize) * (e.getBoundingClientRect().height / e.offsetHeight || 1);
     if (h < 9) sonuc.kucukYazi.push(ad(e).slice(0, 30) + " " + h.toFixed(1) + "px");
   }
-  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button")) {
+  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button, #kota-bar button")) {
     if (!gorunur(e) || !gorunen(e)) continue;
     const r = e.getBoundingClientRect();
     if (Math.min(r.width, r.height) < 19.5) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
@@ -1781,7 +1781,199 @@ class Oda(Persona):
         self.foto(m, "04-mobil")
 
 
-PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos, Karalama, Oda]
+# ---------------------------------------------------------------- (k) ortak kota izleme barı
+
+class Kota(Persona):
+    ad = "kota"
+    baslik = "Ortak kota barı: çoklu sağlayıcı, renk/bayat/haftalık-0, açılır kutu, canlı SSE ve 1280/980/390px"
+    sunucu_env = {
+        "KHIPU_KOTA_HESAPLAR": (
+            "claude-1:claude:Claude-1,"
+            "claude-2:claude:Claude-2,"
+            "agy-1:antigravity:AGY-1,"
+            "agy-2:antigravity:AGY-2,"
+            "codex-1:codex:Codex-1,"
+            "codex-2:codex:Codex-2,"
+            "codex-3:codex:Codex-3"
+        ),
+        "KHIPU_KOTA_BAYAT_SN": "900",
+    }
+
+    def _pop_icerde(self, s, vw, vh):
+        b = s.locator("#kota-pop").bounding_box()
+        return (
+            b is not None
+            and b["width"] > 120
+            and b["x"] >= 0
+            and b["y"] >= 0
+            and b["x"] + b["width"] <= vw + 1
+            and b["y"] + b["height"] <= vh + 1
+        )
+
+    def senaryo(self):
+        sv = self.sunucu
+        simdi = int(time.time())
+
+        # Gerçekçi 6 hesap gönder; 7. hesap (codex-3) ön-kayıtlı çevrimdışı 'bilinmiyor' olarak kalır
+        kod, j, _ = sv.api("api/kota", {
+            "mod": "birlestir",
+            "hesaplar": [
+                {
+                    "id": "claude-1", "etiket": "Claude-1", "saglayici": "claude", "durum": "ok",
+                    "bes_saat": {"kalan": 78, "sifirlama": simdi + 8100},
+                    "haftalik": {"kalan": 64, "sifirlama": simdi + 302400},
+                    "ek_pencereler": [{"ad": "Sonnet", "kalan": 84, "sifirlama": simdi + 302400}],
+                    "guncellendi": simdi - 60,
+                },
+                {
+                    "id": "claude-2", "etiket": "Claude-2", "saglayici": "claude", "durum": "ok",
+                    "bes_saat": {"kalan": 86, "sifirlama": simdi + 9000},
+                    "haftalik": {"kalan": 0, "sifirlama": simdi + 172800},
+                    "guncellendi": simdi - 45,
+                },
+                {
+                    "id": "agy-1", "etiket": "AGY-1", "saglayici": "antigravity", "durum": "ok",
+                    "bes_saat": {"kalan": 72, "sifirlama": simdi + 10800},
+                    "haftalik": None,
+                    "ek_pencereler": [{"ad": "Claude (AGY)", "kalan": 45, "sifirlama": simdi + 10800}],
+                    "guncellendi": simdi - 90,
+                },
+                {
+                    "id": "agy-2", "etiket": "AGY-2", "saglayici": "antigravity", "durum": "ok",
+                    "bes_saat": {"kalan": 34, "sifirlama": simdi + 5400},
+                    "haftalik": None,
+                    "guncellendi": simdi - 120,
+                },
+                {
+                    "id": "codex-1", "etiket": "Codex-1", "saglayici": "codex", "durum": "ok",
+                    "bes_saat": {"kalan": 12, "sifirlama": simdi + 3600},
+                    "haftalik": {"kalan": 58, "sifirlama": simdi + 259200},
+                    "guncellendi": simdi - 30,
+                },
+                {
+                    "id": "codex-2", "etiket": "Codex-2", "saglayici": "codex", "durum": "ok",
+                    "bes_saat": {"kalan": 91, "sifirlama": simdi + 7200},
+                    "haftalik": {"kalan": 80, "sifirlama": simdi + 259200},
+                    "guncellendi": simdi - 1800,
+                },
+            ],
+        })
+        self.kontrol(kod == 200, f"POST /api/kota başarısız: {kod} {j}")
+
+        # 1) Masaüstü 1280x800: 7 hesap tek satırda, doğru renkler ve kurallar
+        s = self.sayfa(viewport={"width": 1280, "height": 800})
+        bar = s.locator("#kota-bar")
+        self.kontrol(bar.is_visible(), "#kota-bar görünmüyor")
+        self.kontrol(s.evaluate("() => document.body.classList.contains('kota-acik')"), "body.kota-acik sınıfı eklenmedi")
+        self.kontrol(s.locator("#kota-bar .kota-oge").count() == 7,
+                     f"7 ayrı hesap beklenirken {s.locator('#kota-bar .kota-oge').count()} görünüyor")
+        self.kontrol(s.locator("#kota-bar .kota-ayr").count() == 2, "3 sağlayıcı grubu arasında 2 ayraç yok")
+
+        tek_satir = s.evaluate("() => { const b = document.querySelector('#kota-bar'); return b.scrollWidth <= b.clientWidth + 2; }")
+        self.kontrol(tek_satir, "1280px'te 7 hesap #kota-bar içinde tek satıra sığmadı")
+
+        beklenen = {
+            "claude-1": ("k-yesil", "64%"),
+            "claude-2": ("k-kirmizi", "0%"),       # haftalık 0 -> etkin kota 0% (kırmızı)
+            "agy-1": ("k-yesil", "72%"),
+            "agy-2": ("k-sari", "34%"),
+            "codex-1": ("k-kirmizi", "12%"),
+            "codex-2": ("k-bilinmiyor", "bilinmiyor"),  # bayat (>900 sn)
+            "codex-3": ("k-bilinmiyor", "bilinmiyor"),  # çevrimdışı ön-kayıt
+        }
+        for kid, (sinif, yazi) in beklenen.items():
+            oge = s.locator(f"#kota-bar .kota-oge[data-kid='{kid}']")
+            self.kontrol(oge.count() == 1, f"hesap düğmesi yok: {kid}")
+            cls = oge.get_attribute("class") or ""
+            txt = (oge.locator(".kota-yuz").text_content() or "").strip()
+            self.kontrol(sinif in cls and txt == yazi, f"{kid} beklenmedik durum: class={cls!r}, yuz={txt!r}")
+
+        r_masa = self.duzen(s, "kota masaüstü 1280")
+        self.kontrol(not r_masa["yatayTasma"], "1280px'te sayfa yana taşıyor")
+
+        # 2) Masaüstü hover -> #kota-pop viewport içinde, 5 saatlik + haftalık + sıfırlama + ek pencere
+        s.locator("#kota-bar .kota-oge[data-kid='claude-1']").hover()
+        pop = s.locator("#kota-pop")
+        pop.wait_for(state="visible", timeout=2000)
+        self.kontrol(self._pop_icerde(s, 1280, 800), "masaüstü hover #kota-pop viewport dışına taşıyor")
+        ptxt = pop.inner_text()
+        self.kontrol((pop.locator(".kp-durum").text_content() or "").strip() == "canlı",
+                     f"hover popover durum rozeti canlı değil: {pop.locator('.kp-durum').text_content()!r}")
+        for parca in ("Claude-1", "5 saatlik kota", "78%", "Haftalık kota", "64%", "Sıfırlama:", "Sonnet", "Son güncelleme:"):
+            self.kontrol(parca in ptxt, f"hover popover eksik içerik ({parca}): {ptxt!r}")
+        self.foto(s, "01-masaustu-pop")
+
+        # Haftalık-0 baskılama uyarısı ve bayat/bilinmiyor popover kontrolü
+        s.locator("#kota-bar .kota-oge[data-kid='claude-2']").hover()
+        self.kontrol(self.bekle(lambda: "Haftalık kota doldu" in pop.inner_text()), "haftalık-0 uyarısı popover'da yok")
+        s.locator("#kota-bar .kota-oge[data-kid='codex-2']").hover()
+        self.kontrol(self.bekle(lambda: "bayat" in pop.inner_text().lower()), "bayat hesapta 'bayat' rozeti yok")
+        s.locator("#kota-bar .kota-oge[data-kid='codex-3']").hover()
+        self.kontrol(self.bekle(lambda: "bilinmiyor" in pop.inner_text().lower()), "çevrimdışı hesapta 'bilinmiyor' yok")
+
+        # Escape ile kapatma + klavye focus ile açma
+        s.keyboard.press("Escape")
+        self.kontrol(self.bekle(lambda: not pop.is_visible()), "Escape #kota-pop'u kapatmadı")
+        s.locator("#kota-bar .kota-oge[data-kid='agy-1']").focus()
+        pop.wait_for(state="visible", timeout=2000)
+        self.kontrol(self._pop_icerde(s, 1280, 800), "klavye focus #kota-pop viewport dışına taşıyor")
+        self.kontrol("Claude (AGY)" in pop.inner_text(), "ek_pencereler (Claude AGY) popover'da görünmüyor")
+        s.keyboard.press("Escape")
+        self.kontrol(self.bekle(lambda: not pop.is_visible()), "klavye focus sonrası Escape #kota-pop'u kapatmadı")
+
+        # 3) Canlı SSE güncellemesi: .ekle içinde yarım yazı ve odak kaybolmadan #kota-bar yenilenir
+        ekle = self.sutun_kutusu(s, 0).locator(".ekle")
+        ekle.click()
+        s.keyboard.type("yarım kalan kota notu")
+        kod2, _, _ = sv.api("api/kota", {
+            "mod": "birlestir",
+            "hesaplar": [{
+                "id": "codex-1", "etiket": "Codex-1", "saglayici": "codex", "durum": "ok",
+                "bes_saat": {"kalan": 68, "sifirlama": simdi + 10800},
+                "haftalik": {"kalan": 74, "sifirlama": simdi + 259200},
+                "guncellendi": int(time.time()),
+            }],
+        })
+        self.kontrol(kod2 == 200, f"canlı POST /api/kota başarısız: {kod2}")
+        c1 = s.locator("#kota-bar .kota-oge[data-kid='codex-1']")
+        self.kontrol(self.bekle(lambda: (c1.locator(".kota-yuz").text_content() or "").strip() == "68%"
+                                and "k-yesil" in (c1.get_attribute("class") or "")),
+                     "canlı SSE güncellemesi #kota-bar'ı yenilemedi")
+        self.kontrol(ekle.input_value() == "yarım kalan kota notu", "SSE kota güncellemesi .ekle yazısını sildi")
+        self.kontrol(s.evaluate("() => document.activeElement.classList.contains('ekle')"),
+                     "SSE kota güncellemesi .ekle odağını bozdu")
+
+        # 4) Tablet 980x800: taşma ve çakışma yok
+        t = self.sayfa(viewport={"width": 980, "height": 800})
+        t.locator("#kota-bar .kota-oge").first.wait_for(state="visible")
+        r_tab = self.duzen(t, "kota tablet 980")
+        self.kontrol(not r_tab["yatayTasma"], "980px tablette sayfa yana taşıyor")
+        t.locator("#kota-bar .kota-oge[data-kid='codex-1']").focus()
+        t.locator("#kota-pop").wait_for(state="visible", timeout=2000)
+        self.kontrol(self._pop_icerde(t, 980, 800), "980px tablette #kota-pop viewport dışına taşıyor")
+        t.keyboard.press("Escape")
+        self.foto(t, "02-tablet")
+
+        # 5) Mobil 390x844 (dokunmatik): sıfır yatay sayfa taşması, >=19.5px hedef, dokunarak açılır/kapanır
+        m = self.sayfa(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)
+        m.locator("#kota-bar .kota-oge").first.wait_for(state="visible")
+        r_mob = self.duzen(m, "kota mobil 390")
+        self.kontrol(not r_mob["yatayTasma"], "390px mobilde sayfa yana taşıyor")
+        self.kontrol(not r_mob["kucukHedef"], f"390px mobilde küçük dokunma hedefi: {r_mob['kucukHedef'][:3]}")
+        m_oge = m.locator("#kota-bar .kota-oge[data-kid='claude-1']")
+        m_oge.tap()
+        mpop = m.locator("#kota-pop")
+        mpop.wait_for(state="visible", timeout=2000)
+        self.kontrol(self._pop_icerde(m, 390, 844), "390px mobilde #kota-pop viewport dışına taşıyor")
+        self.kontrol("5 saatlik kota" in mpop.inner_text() and "Haftalık kota" in mpop.inner_text(),
+                     "mobilde #kota-pop içeriği eksik")
+        self.foto(m, "03-mobil-pop")
+        m.keyboard.press("Escape")
+        self.kontrol(self.bekle(lambda: not mpop.is_visible()), "mobilde Escape #kota-pop'u kapatmadı")
+        self.foto(m, "04-mobil")
+
+
+PERSONALAR = [IlkKez, Klavye, Telefon, IkiKisi, Dosyaci, Planlayici, Ajan, Kaos, Karalama, Oda, Kota]
 
 
 @atexit.register

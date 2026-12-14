@@ -21,6 +21,7 @@ import html
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -169,6 +170,14 @@ def yeni_kartlari_suz(kartlar, durum, bugun_iso):
     return [k for k in kartlar if f"{k['id']}:{k['tson']}" not in gonderilen]
 
 
+_BOT_TOKEN_RX = re.compile(r"/bot[^/\s]+/")
+
+
+def url_maskele(metin):
+    """Telegram bot jetonunu URL veya hata metninden maskeler."""
+    return _BOT_TOKEN_RX.sub("/bot<gizli>/", str(metin))
+
+
 def http_json(url, govde=None, deneme=3):
     veri = json.dumps(govde, ensure_ascii=False).encode("utf-8") if govde is not None else None
     baslik = {"Content-Type": "application/json; charset=utf-8"} if veri is not None else {}
@@ -182,7 +191,7 @@ def http_json(url, govde=None, deneme=3):
             son_hata = e
             if i + 1 < deneme:
                 time.sleep(1.5 * (i + 1))
-    raise RuntimeError(f"HTTP isteği başarısız ({url}): {son_hata}")
+    raise RuntimeError(f"HTTP isteği başarısız ({url_maskele(url)}): {url_maskele(son_hata)}")
 
 
 def telegram_gonder(token, chat_id, metin, topic_id=None, gonder_fn=None):
