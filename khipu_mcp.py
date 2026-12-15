@@ -90,8 +90,9 @@ ARACLAR = [
     {
         "name": "khipu_kart_ekle",
         "description": (
-            "Khipu tahtasına doğrudan kart ekler. 'sutun' verilmezse kart otomatik olarak "
-            "'Ajanlar' sütununa eklenir VE aynı anda Ajan şeridine de kısa not düşülür. "
+            "Khipu tahtasına doğrudan kart ekler. 'sutun' verilmezse kart ayrı 'Ajanlar' havuzuna "
+            "eklenir (tahta sütunu değildir; ekibin Askıda/Bitti/Vazgeçtik kutularına eklenmez) "
+            "VE aynı anda Ajan şeridine de kısa not düşülür. "
             "Tarih metin içinde yazılabilir (ör. 'Rapor teslimi 25 ocak', 'yarın')."
         ),
         "inputSchema": {
@@ -103,7 +104,7 @@ ARACLAR = [
                 },
                 "sutun": {
                     "type": "string",
-                    "description": "Hedef sütun adı (ör. kişi adı, 'Ajanlar', 'Ortak', 'Askıda', 'Hedefler', 'Aklımızda'). Boş bırakılırsa Ajanlar sütunu + Ajan şeridi kullanılır.",
+                    "description": "Hedef sütun adı (ör. kişi adı, 'Ortak', 'Ajanlar', 'Hedefler', 'Aklımızda'). Boş bırakılırsa ayrı Ajanlar havuzu + Ajan şeridi kullanılır. Görev tahtasında ajan kartları ekibin Askıda/Bitti/Vazgeçtik kutularına eklenmez.",
                 },
                 "tahta": {
                     "type": "string",
@@ -139,8 +140,9 @@ ARACLAR = [
         "name": "khipu_kart_tasi",
         "description": (
             "Khipu'daki bir kartı başka bir sütuna veya alt kutuya ('Askıda', 'Bitti', 'Vazgeçtik') taşır. "
-            "Kartı 'id' ile ya da metin parçası ('ara') ile bulur. 'sutun' verilmezse kartı "
-            "'Ajanlar' sütununa alır ve Ajan şeridine not düşer."
+            "Kartı 'id' ile ya da metin parçası ('ara') ile bulur. 'sutun' verilmezse kartı ayrı "
+            "'Ajanlar' havuzuna alır ve Ajan şeridine not düşer. Ajanlar havuzundaki bir görev 'Bitti'ye "
+            "taşınırsa ekibin Bitti kutusuna geçmez, havuz içinde üstü çizilir; Askıda/Vazgeçtik kutularına taşınmaz."
         ),
         "inputSchema": {
             "type": "object",
@@ -155,7 +157,7 @@ ARACLAR = [
                 },
                 "sutun": {
                     "type": "string",
-                    "description": "Hedef sütun adı veya ID (ör. kişi adı, 'Ajanlar', 'Ortak', 'Askıda', 'Bitti', 'Vazgeçtik'). Boş bırakılırsa Ajanlar + şerit.",
+                    "description": "Hedef sütun adı veya ID (ör. kişi adı, 'Ortak', 'Ajanlar', 'Askıda', 'Bitti', 'Vazgeçtik'). Boş bırakılırsa Ajanlar havuzu + şerit. Ajanlar havuzundaki kartlar Askıda/Vazgeçtik'e taşınmaz; 'Bitti' üstünü çizer.",
                 },
                 "tahta": {
                     "type": "string",
@@ -197,7 +199,7 @@ ARACLAR = [
         "name": "khipu_baglanti_ekle",
         "description": (
             "Dosyalar sekmesine bir web veya Drive bağlantısı kaydeder (yalnız adres saklanır). "
-            "Sütun verilmezse 'Ajanlar' sütununa düşer."
+            "Sütun verilmezse ayrı 'Ajan Dosyaları' ('ajanlar') havuzuna düşer."
         ),
         "inputSchema": {
             "type": "object",
@@ -212,7 +214,7 @@ ARACLAR = [
                 },
                 "sutun": {
                     "type": "string",
-                    "description": "İsteğe bağlı hedef sütun adı (ör. kişi adı ya da 'Ortak'). Boşsa Ajanlar.",
+                    "description": "İsteğe bağlı hedef sütun adı (ör. kişi adı ya da 'Ortak'). Boşsa Ajan Dosyaları ('ajanlar' havuzu).",
                 },
             },
             "required": ["url"],
@@ -222,7 +224,7 @@ ARACLAR = [
         "name": "khipu_dosya_yukle",
         "description": (
             "Metin/markdown/csv/json içerikli bir dosyayı Khipu Dosyalar sekmesine yükler "
-            "(varsayılan sütun: Ajanlar). 'telegrama_gonder: true' verilirse Telegram'a ek olarak "
+            "(varsayılan: ayrı 'Ajan Dosyaları' / 'ajanlar' havuzu). 'telegrama_gonder: true' verilirse Telegram'a ek olarak "
             "gönderebilmek için yerel kopya ve MEDIA: satırı da döndürür."
         ),
         "inputSchema": {
@@ -231,7 +233,7 @@ ARACLAR = [
                 "ad": {"type": "string", "description": "Dosya adı (ör. 'toplanti_ozeti.md', 'rapor.txt')."},
                 "icerik": {"type": "string", "description": "Dosyanın UTF-8 metin içeriği."},
                 "aciklama": {"type": "string", "description": "Kısa açıklama (en çok 70 harf)."},
-                "sutun": {"type": "string", "description": "İsteğe bağlı hedef sütun adı. Boşsa Ajanlar."},
+                "sutun": {"type": "string", "description": "İsteğe bağlı hedef sütun adı (ör. kişi adı veya 'Ortak'). Boşsa Ajan Dosyaları ('ajanlar' havuzu)."},
                 "telegrama_gonder": {
                     "type": "boolean",
                     "default": False,
@@ -260,7 +262,8 @@ ARACLAR = [
         "name": "khipu_ek_yukle",
         "description": (
             "Telegram üzerinden kullanıcı tarafından gönderilip Hermes önbelleğine inmiş bir eki "
-            "(PDF, görsel, belge vb.) doğrudan Khipu Dosyalar sekmesine yükler."
+            "(PDF, görsel, belge vb.) doğrudan Khipu Dosyalar sekmesine yükler "
+            "(sütun verilmezse ayrı 'Ajan Dosyaları' / 'ajanlar' havuzuna düşer)."
         ),
         "inputSchema": {
             "type": "object",
@@ -268,7 +271,7 @@ ARACLAR = [
                 "yol": {"type": "string", "description": "Hermes önbelleğindeki yerel ek dosya yolu."},
                 "ad": {"type": "string", "description": "İsteğe bağlı Khipu'da görünecek dosya adı."},
                 "aciklama": {"type": "string", "description": "Kısa açıklama (en çok 70 harf)."},
-                "sutun": {"type": "string", "description": "Hedef sütun adı (ör. kişi adı veya 'Ortak'). Boşsa Ajanlar."},
+                "sutun": {"type": "string", "description": "Hedef sütun adı (ör. kişi adı veya 'Ortak'). Boşsa Ajan Dosyaları ('ajanlar' havuzu)."},
             },
             "required": ["yol"],
         },
@@ -399,16 +402,19 @@ def http_istek(yol, govde=None, ham_bayt=None, baslik_ek=None):
 
 
 def dosya_sutun_id_bul(ad):
-    if not ad:
-        return None
+    ham = str(ad or "").strip()
+    if not ham:
+        return "ajanlar"
+    hedef = ham.replace("İ", "i").replace("I", "ı").lower()
+    if hedef in ("ajanlar", "ajan", "ajan dosyaları", "ajan dosyalari"):
+        return "ajanlar"
     kod, durum, _ = http_istek("/api/durum")
     if kod != 200 or not isinstance(durum, dict):
-        return None
-    hedef = ad.replace("İ", "i").replace("I", "ı").lower().strip()
+        return "ajanlar"
     for s in durum.get("tahtalar", {}).get("dosya", {}).get("sutunlar", []):
-        if s["id"] == ad or s["ad"].replace("İ", "i").replace("I", "ı").lower().strip() == hedef:
+        if s["id"] == ham or s["ad"].replace("İ", "i").replace("I", "ı").lower().strip() == hedef:
             return s["id"]
-    return None
+    return "ajanlar"
 
 
 def guvenli_dosya_adi(ad):
@@ -464,6 +470,8 @@ def arac_calistir(ad, arg):
         kod, y, _ = http_istek("/api/ajan/tasi", govde)
         if kod == 200 and isinstance(y, dict):
             ek = " + Ajan şeridine not düştü" if y.get("serit_id") else ""
+            if y.get("cizili"):
+                return True, f"Ajan görevi tamamlandı (üstü çizildi) [id:{y.get('id')}] — {y.get('sutun_ad')} havuzunda{ek}."
             return True, f"Kart taşındı [id:{y.get('id')}]: {y.get('onceki')} → {y.get('sutun_ad')}{ek}."
         return False, str(y)
 

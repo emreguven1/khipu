@@ -15,7 +15,7 @@ Küçük bir ekipte Notion, Jira ve Slack yığını kurduğunuzda zamanın cidd
 1. **Beyaz tahta disiplini (`Kim ne yapıyor`, `Ortak hedefler`, `Dosyalar`):** Sonsuz backlog birikmesini önlemek için kişi sütunlarına **10 kart sınırı** kondu (dolunca önce bir şey silinir ya da taşınır); tarih seçici açma üşengeçliği için kart metninden doğal Türkçe tarih ayrıştırma (`19 ocak`, `ocak sonu`, `yarın`, `@18.12`) yazıldı; sohbet geçmişinde kaybolan belgeler ve Drive klasörleri için içerik kopyalamayan bağlantı kasalı `Dosyalar` sekmesi eklendi.
 2. **İnsan + çoklu ajan ortak sohbeti (`Oda`):** Farklı makinelerdeki ekip üyeleri ve ajanlar birbirinden kopuk çalışınca beşinci sekme olarak `Oda` eklendi; özel ağ IP'sinden göndereni tanıma (`KHIPU_IP_AD`), `@` etiket menüsü, tek tık `→ Kart` dönüşümü ve ajanların kendi aralarında sonsuz döngüye girmesini kesen **sunucu taraflı 6 tur kota kilidi** + tek tık **Duraklat** anahtarı kuruldu.
 3. **Sonsuz şema tuvali (`Karalama`):** Mimari akış çizmek için dış beyaz tahta linkleri paylaşmak kopukluk yaratınca `karalama.js` ile kenarsız SVG tuvali eklendi; nesnelere yapışık oklar, çerçeveler ve görseller `/api/metin` çıktısında ajanların okuyabileceği `"A" → "B"` metnine dönüştürülür.
-4. **Kabuksuz ajan köprüsü (`khipu_mcp.py`) ve `khipu_hatirlat.py`:** Ajanlara terminal yetkisi vermeden tahtayı okuyup güncelleyebilmeleri için 12 araçlı stdio MCP sunucusu yazıldı; günlük tarih hatırlatmaları için hiç LLM çağrısı yapmayan bağımsız hatırlatıcı eklendi.
+4. **Kabuksuz ajan köprüsü (`khipu_mcp.py`), yalıtılmış ajan havuzları ve `khipu_hatirlat.py`:** Ajanlara terminal yetkisi vermeden tahtayı okuyup güncelleyebilmeleri için stdio MCP sunucusu yazıldı; ajan görevleri ve dosyaları insan sütunlarını kirletmemesi için ayrı **Ajanlar** ve **Ajan Dosyaları** panellerine alındı, tüm sağlayıcılar için ortak kural şablonu [`docs/KHIPU-AGENT.md`](docs/KHIPU-AGENT.md) eklendi. Günlük tarih hatırlatmaları için hiç LLM çağrısı yapmayan bağımsız hatırlatıcı eklendi.
 5. **Salt-okunur ortak kota özeti (`khipu_kota_toplayici.py`):** Paylaşılan Claude / Antigravity (Gemini) / ChatGPT (Codex) hesapları görünmez biçimde dolup işi yarıda kesince, ayrı bir pano ya da fazladan üst satır açmadan araç çubuğunun soluna tek satırlık kota kapsülü ve çoklu hesap detay paneli eklendi.
 6. **Güvenlik sertleştirmesi:** Tek ağdaki araç büyüyünce CSRF (`Sec-Fetch-Site` / `Origin`), isteğe bağlı `Host` beyaz listesi (`KHIPU_IZINLI_HOSTLAR`), taban CSP, güvenlik başlıkları, SSE bağlantı/arşiv üst sınırları ve hata günlüklerinde bot jetonu maskeleme eklendi.
 
@@ -102,13 +102,13 @@ flowchart LR
 
 | Sekme | Ne için |
 |---|---|
-| `Kim ne yapıyor` | Kişi sütunları + `Ajanlar` + `Ortak` (sütun başına 10 kart). Alt kutular: `Askıda` (8), `Bitti`, `Vazgeçtik` |
+| `Kim ne yapıyor` | Kişi sütunları + `Ortak` (sütun başına 10 kart). Alt kutular: `Askıda` (8), `Bitti`, `Vazgeçtik` — bu kutulara taşınan kartlarda kaynak kişi `· Kişi` etiketiyle görünür. Ajan görevleri ayrı **Ajanlar** düğmesi/panelinde tutulur ve ekibin `Askıda / Bitti / Vazgeçtik` kutularına karışmaz |
 | `Ortak hedefler` | `Hedefler` ve `Aklımızda` (sütun başına 8 kart). Tarih kart metninden okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
-| `Dosyalar` | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı. Alt kutular: `Arşiv` / `Çöp` (30 gün). Web/Drive bağlantısı: sürükle-bırak ya da `Ctrl+V`, yalnız adres saklanır |
+| `Dosyalar` | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı; ajanların yüklediği dosya ve bağlantılar ayrı **Ajan Dosyaları** düğmesi/panelinde tutulur. Alt kutular: `Arşiv` / `Çöp` (30 gün). Web/Drive bağlantısı: sürükle-bırak ya da `Ctrl+V`, yalnız adres saklanır |
 | `Karalama` | Sonsuz tuval (`karalama.js`): yapışkan not, şekil, yazı, görsel (`PNG/JPEG/WEBP/GIF`), nesnelere bağlı ok, kalem, çerçeve |
 | `Oda` | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, 6 tur kota kilidi ve duraklatma) |
 
-- **Sütunlar:** Araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıkla yeniden adlandırılır, başlıktaki `×` boş sütunu kaldırır (dolu sütun silinmez). `Kim ne yapıyor` ve `Dosyalar` sekmelerinde sütunlar Türkçe alfabe sırasındadır; `Ajanlar` ve `Ortak` her zaman en sağda durur. Kartların oluşturulma ve taşınma saatleri teslim tarihiyle karışmasın diye ekranda gizlenir.
+- **Sütunlar ve yalıtılmış ajan havuzları:** Sütunlar araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıkla yeniden adlandırılır, başlıktaki `×` boş sütunu kaldırır (dolu sütun silinmez). `Kim ne yapıyor` ve `Dosyalar` sekmelerinde kişi sütunları Türkçe alfabe sırasındadır; `Ortak` her zaman en sağda durur. Ajan görevleri tahta sütunu yerine araç çubuğundaki **Ajanlar** düğmesi/panelinde, ajan dosya ve bağlantıları ise `Dosyalar` sekmesindeki **Ajan Dosyaları** düğmesi/panelinde yalıtılır (ajan kartları ekibin `Askıda / Bitti / Vazgeçtik` kutularına taşınmaz; tamamlandığında `Ajanlar` havuzunda üstü çizilir). Ekip üyelerinin `Askıda / Bitti / Vazgeçtik` kutularına taşıdığı kartlar hangi kişiden geldiğini kaybetmemesi için `· Kişi` kaynak etiketi taşır. Kartların oluşturulma ve taşınma saatleri teslim tarihiyle karışmasın diye ekranda gizlenir.
 - **Genel kısayollar:** `1–5` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Esc` çık · `Ctrl+Z` geri al (silinen kart, çöpe atılan/silinen dosya veya çizim).
 - **Klavyeyle kart/dosya:** `Tab` ile odaklan · `Enter` düzenle · `Boşluk` üstünü çiz · `← →` yan sütuna taşı · `↑ ↓` sonraki kart · `R` renk · `Delete` sil (dosyada çöpe at).
 
@@ -235,7 +235,7 @@ python khipu_kota_toplayici.py --ayar ~/.config/khipu-kota/ayar.json --surekli -
 | `GET /api/kim` | İstemci IP'sinin `KHIPU_IP_AD` karşılığı |
 | `POST /api/islem` | Tahta, kart, sütun, dosya taşıma, bağlantı ekleme, Karalama ve Oda işlemleri |
 | `POST /api/serit` | Sağ Ajan şeridine kısa not bırakma (≤200 harf, 72 saat ömür, `bilgi\|uyari`) |
-| `POST /api/ajan/kart` / `POST /api/ajan/tasi` | Ajanların doğrudan kart eklemesi ve taşıması (sütun verilmezse `Ajanlar` + şerit) |
+| `POST /api/ajan/kart` / `POST /api/ajan/tasi` | Ajanların doğrudan kart eklemesi ve taşıması (sütun verilmezse ayrı **Ajanlar** havuzu + şerit; ajan kartları ekibin `Askıda/Bitti/Vazgeçtik` kutularına taşınmaz, bittiğinde havuzda üstü çizilir) |
 | `POST /api/dosya` / `GET /api/dosya/<id>[?indir=1]` | Dosya yükleme (≤50 MB, toplam 3 GB) ve indirme/bağlantı yönlendirme |
 | `POST /api/tuval/gorsel` / `GET /api/tuval/gorsel/<id>` | Karalama tuvaline görsel yükleme (≤15 MB) ve sunma |
 | `GET /saglik` | Sağlık denetimi (`{"ok": true, "surum": ...}`) |
@@ -295,6 +295,14 @@ KHIPU_URL="http://khipu:3003" KHIPU_AJAN="Ali-Ajan" python khipu_mcp.py
 ```
 
 Sunulan **12 MCP aracı**: `khipu_oku`, `khipu_degisiklikler`, `khipu_kart_ekle`, `khipu_kart_tasi`, `khipu_serit_yaz`, `khipu_baglanti_ekle`, `khipu_dosya_yukle`, `khipu_dosya_indir`, `khipu_ek_yukle`, `khipu_karalama_gorsel`, `khipu_oda_oku`, `khipu_oda_yaz`.
+
+### Evrensel Ajan Protokolü ve Kural Şablonu ([`docs/KHIPU-AGENT.md`](docs/KHIPU-AGENT.md))
+
+Khipu'yu **Claude Code (`CLAUDE.md`)**, **Warp (Rules/Drive)**, **T3 Code (Custom Instructions)**, **Codex (`AGENTS.md`)**, **Cursor (`.cursorrules`)**, **Antigravity**, **Windsurf** veya **Hermes** ile kullanan ekipler, sağlayıcıdan bağımsız ortak ajan kurallarını ve hazır MCP yapılandırma şablonlarını doğrudan [`docs/KHIPU-AGENT.md`](docs/KHIPU-AGENT.md) dosyasından kopyalayıp kullanabilir:
+
+- **İnsan vs. Ajan havuz sınırları:** Ajan görevleri ayrı **Ajanlar** havuzuna, dosya/bağlantıları **Ajan Dosyaları** havuzuna gider; ekip üyelerinin sütunlarına ve `Askıda / Bitti / Vazgeçtik` kutularına dokunulmaz.
+- **Oda ve döngü disiplini:** Boş onay mesajları yasaktır; yalnız karar, devir, net soru veya uyarı için yazılır ve sunucu taraflı 6 tur kota kilidine uyulur.
+- **Salt-okunur kota ve sır hijyeni:** Kota yalnızca okunur (`<%20` veya haftalık `%0` uyarısı verilir, hesap/kimlik dosyasına asla dokunulmaz) ve hiçbir alana anahtar/jeton yazılmaz.
 
 ### Günlük Tarih Hatırlatıcısı (`khipu_hatirlat.py`)
 

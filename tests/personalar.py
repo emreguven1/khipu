@@ -146,7 +146,7 @@ DUZEN_JS = r"""
     return x2 > x1 + 1 && y2 > y1 + 1 ? {x1, y1, x2, y2} : null;
   };
   // 1) tıklanabilir şeyin üstünü başka bir şey kapatıyor mu
-  for (const e of document.querySelectorAll("header button, .arac-bar button, #kota-pop button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
+  for (const e of document.querySelectorAll("header button, .arac-bar button, #kota-pop button, #ajan-pop button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
     if (!gorunur(e)) continue;
     const g = gorunen(e); if (!g) continue;
     const x = (g.x1 + g.x2) / 2, y = (g.y1 + g.y2) / 2;
@@ -176,7 +176,7 @@ DUZEN_JS = r"""
     const h = parseFloat(getComputedStyle(e).fontSize) * (e.getBoundingClientRect().height / e.offsetHeight || 1);
     if (h < 9) sonuc.kucukYazi.push(ad(e).slice(0, 30) + " " + h.toFixed(1) + "px");
   }
-  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button, #kota-pop button")) {
+  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button, #kota-pop button, #ajan-pop button")) {
     if (!gorunur(e) || !gorunen(e)) continue;
     const r = e.getBoundingClientRect();
     if (Math.min(r.width, r.height) < 19.5) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
@@ -422,10 +422,12 @@ class IlkKez(Persona):
         self.surukle(s, s.locator("#tahta .kart", has_text="Ofis düzeni"), self.sutun_kutusu(s, 0))
         ali = self.sunucu.sutun_id("gorev", "Ali")
         self.kontrol(self.bekle(lambda: self.kart_bul("Ofis")["sutun"] == ali), "kart Ali sütununa taşınmadı")
-        for bolge, metin in (("askida", "Ofis düzeni"), ("bitti", "Sunum taslağı"), ("vazgectik", "Müşteri")):
+        for bolge, metin, sahip in (("askida", "Ofis düzeni", "Ali"), ("bitti", "Sunum taslağı", "Ali"), ("vazgectik", "Müşteri", "Can")):
             s.locator("#tahta .kart", has_text=metin).wait_for()
             self.surukle(s, s.locator("#tahta .kart", has_text=metin), s.locator(f"#tahta .b-{bolge}"))
             self.kontrol(self.bekle(lambda: self.kart_bul(metin)["sutun"] == bolge), f"kart {bolge} kutusuna gitmedi")
+            self.kontrol(self.bekle(lambda: s.locator(f"#tahta .b-{bolge} .kart", has_text=metin).locator(".sahip", has_text=f"· {sahip}").count() == 1),
+                         f"{bolge} kutusunda · {sahip} görünmüyor")
         self.foto(s, "03-kartlar")
 
         # × sil, Geri al düğmesi geri getirir ve ne geldiğini söyler
@@ -1232,9 +1234,9 @@ class Ajan(Persona):
         self.kontrol(kod == 201, f"ajan dosyası yüklenmedi: {kod} {j}")
         t = sv.durum()["tahtalar"]["dosya"]
         d = next((x for x in t["dosyalar"] if x["ad"] == "haftalık özet ğş.md"), None)
+        self.kontrol(not any(x["ad"] == "Ajanlar" for x in t["sutunlar"]), "Dosyalar'da ayrı Ajanlar sütunu olmamalı")
         if self.kontrol(d, "yüklenen dosya durumda yok"):
-            ajanlar = next(x["id"] for x in t["sutunlar"] if x["ad"] == "Ajanlar")
-            self.kontrol(d["sutun"] == ajanlar, "ajan dosyası Ajanlar sütununa gitmedi")
+            self.kontrol(d["sutun"] == "ajanlar", f"ajan dosyası ajanlar havuzuna gitmedi: {d['sutun']}")
             kod, govde, hdr = sv.api(f"api/dosya/{d['id']}")
             self.kontrol(govde == "# özet\n", "dosya içeriği farklı döndü")
             self.kontrol("UTF-8''" in hdr.get("Content-Disposition", ""), "dosya adı başlığı UTF-8 değil")
@@ -1261,6 +1263,23 @@ class Ajan(Persona):
         s.locator("#tahta .kart .kim", has_text="Denetçi").wait_for()
         s.locator(".sk", has_text="Yedek").locator(".x").click()
         self.kontrol(self.bekle(lambda: not any(x["metin"].startswith("Yedek") for x in sv.durum()["serit"])), "şerit notu × ile kalkmadı")
+        # Ajan görevleri tek düğmeden açılır, tahtada sütun yoktur; Dosyalar'da da tek düğmedir
+        self.kontrol(s.locator("#ajan-tetik").is_visible(), "Kim ne yapıyor'da #ajan-tetik görünmüyor")
+        s.locator("#ajan-tetik").click()
+        s.locator("#ajan-pop").wait_for(state="visible", timeout=2000)
+        self.kontrol("Haftalık özet hazır" in s.locator("#ajan-pop").inner_text(), "ajan görevi #ajan-pop içinde görünmüyor")
+        self.foto(s, "ajan-gorev-pop")
+        s.keyboard.press("Escape")
+        self.kontrol(self.bekle(lambda: not s.locator("#ajan-pop").is_visible()), "Escape #ajan-pop'u kapatmadı")
+        s.locator("#sekmeler .sekme", has_text="Dosyalar").click()
+        s.locator("#ajan-tetik", has_text="Ajan dosyaları").wait_for(state="visible", timeout=2000)
+        s.locator("#ajan-tetik").click()
+        s.locator("#ajan-pop").wait_for(state="visible", timeout=2000)
+        self.kontrol("Haftalık özet" in s.locator("#ajan-pop").inner_text() and "Bütçe tablosu" in s.locator("#ajan-pop").inner_text(),
+                     "ajan dosya/bağlantısı #ajan-pop içinde görünmüyor")
+        self.foto(s, "ajan-dosya-pop")
+        s.keyboard.press("Escape")
+        s.locator("#sekmeler .sekme", has_text="Kim ne yapıyor").click()
         self.duzen(s, "şerit dolu")
         self.foto(s, "serit")
 
@@ -1273,8 +1292,8 @@ class Ajan(Persona):
         if not self.kontrol(kod == 200 and j.get("id") and j.get("ad") == "Google tablo", f"bağlantı eklenmedi: {kod} {j}"):
             return
         d = bul(j["id"])
-        self.kontrol(d and d["tur"] == "baglanti" and d["sutun"] == sv.sutun_id("dosya", "Ajanlar") and d["boyut"] == 0,
-                     f"ajanın bağlantısı Ajanlar'a gitmedi: {d}")
+        self.kontrol(d and d["tur"] == "baglanti" and d["sutun"] == "ajanlar" and d["boyut"] == 0,
+                     f"ajanın bağlantısı Ajanlar havuzuna gitmedi: {d}")
         kod, j2, _ = sv.islem(tip="baglanti_ekle", url="https://drive.google.com/drive/mobile/folders/1SahteKlasor", kim="Ayşe")
         self.kontrol(kod == 200 and bul(j2["id"])["sutun"] == sv.sutun_id("dosya", "Ayşe") and j2["ad"] == "Drive klasörü",
                      f"Ayşe'nin bağlantısı yanlış: {j2}")
@@ -1307,20 +1326,29 @@ class Ajan(Persona):
         self.kontrol(kod == 200 and bul(j["id"]), f"silinen bağlantı geri alınamadı: {kod} {j3}")
 
     def ajan_kart(self, sv):
-        """Ajan doğrudan kart ekleyip taşır: sütun yoksa Ajanlar sütunu + şerit."""
-        # 1) Sütun belirtilmeden ekle -> Ajanlar sütunu (Ortak'ın hemen solunda) + Ajan şeridi
+        """Ajan doğrudan kart ekleyip taşır: sütun yoksa ayrı ajanlar havuzu + şerit (tahtada sütun açmaz)."""
+        # 1) Sütun belirtilmeden ekle -> ayrı ajanlar havuzu + Ajan şeridi (görev sütunu açılmaz)
         kod, j, _ = sv.api("api/ajan/kart", {"kim": "Hermes", "metin": "Haftalık özet hazır 25 ocak"})
-        if not self.kontrol(kod == 201 and j.get("id") and j.get("sutun_ad") == "Ajanlar" and j.get("serit_id"),
+        if not self.kontrol(kod == 201 and j.get("id") and j.get("sutun") == "ajanlar" and j.get("sutun_ad") == "Ajanlar" and j.get("serit_id"),
                             f"sütunsuz ajan kartı yanlış: {kod} {j}"):
             return
         d = sv.durum()
         sut_adlar = [s["ad"] for s in d["tahtalar"]["gorev"]["sutunlar"]]
-        self.kontrol(sut_adlar[-2:] == ["Ajanlar", "Ortak"], f"Ajanlar Ortak'ın solunda değil: {sut_adlar}")
+        self.kontrol("Ajanlar" not in sut_adlar, f"Görev tablosunda ayrı Ajanlar sütunu açılmamalı: {sut_adlar}")
         k = next((x for x in d["tahtalar"]["gorev"]["kartlar"] if x["id"] == j["id"]), None)
-        self.kontrol(k and k["kaynak"] == "Hermes" and k["renk"] == "mavi" and k.get("tarih") == "25 Ocak",
+        self.kontrol(k and k["sutun"] == "ajanlar" and k["kaynak"] == "Hermes" and k["renk"] == "mavi" and k.get("tarih") == "25 Ocak",
                      f"ajan kartı eksik: {k}")
         self.kontrol(any(x["id"] == j["serit_id"] and x["kim"] == "Hermes" for x in d["serit"]),
                      "sütunsuz ajan kartı şeride düşmedi")
+
+        # 1b) Ajan havuzundaki görev ekibin Askıda/Bitti/Vazgeçtik kutularına gitmez
+        kod_ask, _, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "id": j["id"], "sutun": "Askıda"})
+        self.kontrol(kod_ask == 400, f"ajan görevi ekibin Askıda kutusuna taşınmamalı: {kod_ask}")
+        kod_bit, tb, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "id": j["id"], "sutun": "Bitti"})
+        self.kontrol(kod_bit == 200 and tb.get("sutun") == "ajanlar" and tb.get("cizili") is True,
+                     f"ajan görevi Bitti yapınca ajanlar havuzunda çizilmeli: {kod_bit} {tb}")
+        # tekrar açık bırak ki UI testinde aktif görünsün
+        sv.islem(tip="kart_ciz", tahta="gorev", id=j["id"])
 
         # 2) Belirli kişi sütununa adla ekle
         kod, j2, _ = sv.api("api/ajan/kart", {"kim": "Hermes", "sutun": "Ayşe", "metin": "Teklif taslağını gözden geçir"})
@@ -1333,14 +1361,16 @@ class Ajan(Persona):
         self.kontrol(f"[id:{j['id']}]" in m_id and f"[id:{j['id']}]" not in m_duz,
                      "/api/metin?id=1 kimlik biçimi yanlış")
 
-        # 4) Kart taşı: metinle ara -> Askıda; ID ile -> Bitti; sütunsuz -> Ajanlar + şerit
+        # 4) İnsan sütunundaki kart -> Askıda / Bitti (sahip korunur) -> sütunsuz Ajanlar havuzu + şerit
         kod, t1, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "ara": "teklif taslağı", "sutun": "Askıda"})
         self.kontrol(kod == 200 and t1.get("sutun") == "askida" and t1.get("onceki") == "Ayşe",
                      f"ajan taşı (Askıda) yanlış: {kod} {t1}")
         kod, t2, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "id": j2["id"], "sutun": "Bitti"})
         self.kontrol(kod == 200 and t2.get("sutun") == "bitti", f"ajan taşı (Bitti) yanlış: {kod} {t2}")
+        k2 = next(x for x in sv.durum()["tahtalar"]["gorev"]["kartlar"] if x["id"] == j2["id"])
+        self.kontrol(k2.get("sahip") == "Ayşe", f"Bitti'ye giden kartta sahip korunmadı: {k2}")
         kod, t3, _ = sv.api("api/ajan/tasi", {"kim": "Hermes", "id": j2["id"]})
-        self.kontrol(kod == 200 and t3.get("sutun_ad") == "Ajanlar" and t3.get("serit_id"),
+        self.kontrol(kod == 200 and t3.get("sutun") == "ajanlar" and t3.get("sutun_ad") == "Ajanlar" and t3.get("serit_id"),
                      f"sütunsuz ajan taşı Ajanlar+şerit yapmadı: {kod} {t3}")
 
         # 5) Bilinmeyen sütun -> 400
@@ -1716,16 +1746,17 @@ class Oda(Persona):
         dur.click()
         self.kontrol(self.bekle(lambda: "0/6" in s.locator("#oda-tur").inner_text()), "Devam ettir kota sayacını sıfırlamadı")
 
-        # 5) → Kart: Oda mesajını Ajanlar sütununa kart yap
+        # 5) → Kart: Oda mesajını Ajanlar havuzuna kart yap (ayrı sütun açmaz)
         aj_msj = s.locator(f".oda-msj[data-oid='{aj['id']}']")
         aj_msj.hover()
         aj_msj.locator(".oda-aks button", has_text="→ Kart").click()
         self.kontrol(self.bildirim(s, "ajanlar"), "→ Kart sonrası bildirim çıkmadı")
         s.keyboard.press("1")
-        self.kontrol(self.bekle(lambda: any(x["ad"] == "Ajanlar" for x in sv.durum()["tahtalar"]["gorev"]["sutunlar"])),
-                     "→ Kart Ajanlar sütununu oluşturmadı")
+        self.kontrol(self.bekle(lambda: self.kart_bul("Şema onaylandı") is not None), "→ Kart kartı oluşturmadı")
+        self.kontrol(not any(x["ad"] == "Ajanlar" for x in sv.durum()["tahtalar"]["gorev"]["sutunlar"]),
+                     "→ Kart görev tahtasında Ajanlar sütunu açmamalı")
         kart = self.kart_bul("Şema onaylandı")
-        self.kontrol(kart is not None and kart.get("kaynak") == "Hermes" and kart.get("tarih") == "25 Ocak",
+        self.kontrol(kart is not None and kart.get("sutun") == "ajanlar" and kart.get("kaynak") == "Hermes" and kart.get("tarih") == "25 Ocak",
                      f"→ Kart beklenen kartı üretmedi: {kart}")
 
         # 6) Mesaj silme + sayfa yenilemede kalıcılık

@@ -57,6 +57,8 @@ TZ = datetime.timezone(datetime.timedelta(hours=3))
 
 SUTUN_KAP = 10         # tahta gibi: sütun dolunca bir şey silinir
 ASKIDA_KAP = 8
+AJAN_SUTUN = "ajanlar" # ajan görev/dosya havuzu (tahta sütunu değil, ayrı düğmede)
+AJAN_HAVUZ_KAP = 50
 KAPALI_GORUNUR = 12    # bitti / vazgeçtik: fazlası sessizce arşive
 ALT = ("askida", "bitti", "vazgectik")
 ALT_AD = {"askida": "Askıda", "bitti": "Bitti", "vazgectik": "Vazgeçtik"}
@@ -403,7 +405,7 @@ def oda_tahtasi_bos():
 
 def dosya_tahtasi_bos():
     return {"ad": "Dosyalar", "kartli": False, "dosyali": True,
-            "sutunlar": [{"id": yeni_id(), "ad": a} for a in KISILER + ["Ortak", "Ajanlar"]],
+            "sutunlar": [{"id": yeni_id(), "ad": a} for a in KISILER + ["Ortak"]],
             "kartlar": [], "cizimler": [], "dosyalar": []}
 
 
@@ -641,6 +643,44 @@ def gocur(d):
         tt["dosya"] = dosya_tahtasi_bos()
     if "oda" not in tt:
         tt["oda"] = oda_tahtasi_bos()
+    gorev_ajan_ids = set()
+    if g:
+        gorev_ajan_ids = {s["id"] for s in g["sutunlar"] if katla(s["ad"]) in ("ajanlar", "ajan")}
+        if gorev_ajan_ids:
+            for k in g["kartlar"]:
+                if k.get("sutun") in gorev_ajan_ids:
+                    k["sutun"] = AJAN_SUTUN
+            g["sutunlar"] = [s for s in g["sutunlar"] if s["id"] not in gorev_ajan_ids]
+        for k in g["kartlar"]:
+            if k.get("sutun") in ALT and k.get("kaynak") and not k.get("sahip"):
+                if k["sutun"] == "bitti":
+                    k["cizili"] = True
+                k["sutun"] = AJAN_SUTUN
+                k.pop("kapanis", None)
+        sutun_map = {s["id"]: s["ad"] for s in g["sutunlar"]}
+        for k in g["kartlar"]:
+            if k.get("sutun") in sutun_map and not k.get("sahip"):
+                k["sahip"] = sutun_map[k["sutun"]]
+    ds = tt.get("dosya")
+    dosya_ajan_ids = set()
+    if ds:
+        dosya_ajan_ids = {s["id"] for s in ds["sutunlar"] if katla(s["ad"]) in ("ajanlar", "ajan")}
+        if dosya_ajan_ids:
+            for f in ds.get("dosyalar", []):
+                if f.get("sutun") in dosya_ajan_ids:
+                    f["sutun"] = AJAN_SUTUN
+                if f.get("onceki") in dosya_ajan_ids:
+                    f["onceki"] = AJAN_SUTUN
+            ds["sutunlar"] = [s for s in ds["sutunlar"] if s["id"] not in dosya_ajan_ids]
+    if gorev_ajan_ids or dosya_ajan_ids:
+        for c in d.get("cop", []):
+            if c.get("tur") == "kart" and c.get("tahta") == "gorev":
+                if c.get("kart", {}).get("sutun") in gorev_ajan_ids:
+                    c["kart"]["sutun"] = AJAN_SUTUN
+            elif c.get("tur") == "dosya" and c.get("dosya", {}).get("sutun") in dosya_ajan_ids:
+                c["dosya"]["sutun"] = AJAN_SUTUN
+            elif c.get("tur") == "dosya_yer" and c.get("sutun") in dosya_ajan_ids:
+                c["sutun"] = AJAN_SUTUN
     oa = d.setdefault("oda_ayar", {})
     oa.setdefault("duraklatildi", False)
     oa.setdefault("ajan_zincir", 0)
@@ -1491,18 +1531,23 @@ def dosya_kaydet_bayt(ad, bayt, kim, aciklama, sutun=None, ek=None):
 
 
 def dosya_sutunu(t, sutun, kim):
-    """Dosya kimden geldiyse onun sütununa; tanınmayan gönderen (ajan) 'Ajanlar'a."""
-    if sutun and any(s["id"] == sutun for s in t["sutunlar"]):
-        return sutun
-    for s in t["sutunlar"]:
-        if katla(s["ad"]) == katla(kim):
-            return s["id"]
-    for s in t["sutunlar"]:
-        if katla(s["ad"]) in ("ajanlar", "ajan"):
-            return s["id"]
-    if not t["sutunlar"]:   # eski kayıtta hiç sütun kalmadıysa dosya kaybolmasın
-        t["sutunlar"].append({"id": yeni_id(), "ad": "Ortak"})
-    return t["sutunlar"][-1]["id"]
+    """Dosya kimden geldiyse onun sütununa; tanınmayan gönderen (ajan) ayrı Ajanlar havuzuna."""
+    s_ham = str(sutun or "").strip()
+    if s_ham:
+        if s_ham == AJAN_SUTUN or katla(s_ham) in ("ajanlar", "ajan"):
+            return AJAN_SUTUN
+        if any(s["id"] == s_ham for s in t["sutunlar"]):
+            return s_ham
+        sk = katla(s_ham)
+        for s in t["sutunlar"]:
+            if katla(s["ad"]) == sk:
+                return s["id"]
+    if kim:
+        kk = katla(kim)
+        for s in t["sutunlar"]:
+            if katla(s["ad"]) == kk:
+                return s["id"]
+    return AJAN_SUTUN
 
 
 def kart_bul(t, kid):
@@ -1513,6 +1558,8 @@ def kart_bul(t, kid):
 
 
 def sutun_adi(t, sid):
+    if sid == AJAN_SUTUN:
+        return "Ajanlar"
     if sid in ALT:
         return ALT_AD[sid]
     for s in t["sutunlar"]:
@@ -1522,15 +1569,9 @@ def sutun_adi(t, sid):
 
 
 def ajan_sutunu_bul_veya_ac(ad, t):
-    """Kartlı tahtada 'Ajanlar' sütununu bulur; görev tahtasında yoksa (yer varsa) açar."""
-    for s in t["sutunlar"]:
-        if katla(s["ad"]) in ("ajanlar", "ajan"):
-            return s["id"]
-    if ad == "gorev" and len(t["sutunlar"]) < SUTUN_MAX:
-        yeni = {"id": yeni_id(), "ad": "Ajanlar"}
-        t["sutunlar"].append(yeni)
-        sutun_sirala(ad, t)
-        return yeni["id"]
+    """Görev tahtasında ayrı Ajanlar havuzunu döndürür; hedef tahtasında Ortak/ilk sütun."""
+    if ad == "gorev":
+        return AJAN_SUTUN
     for s in t["sutunlar"]:
         if katla(s["ad"]) == "ortak":
             return s["id"]
@@ -1546,6 +1587,8 @@ def sutun_coz(ad, t, hedef, varsayilan_ajan=False):
         if varsayilan_ajan:
             return ajan_sutunu_bul_veya_ac(ad, t)
         raise Hata("Sütun belirtilmedi")
+    if ad == "gorev" and (h == AJAN_SUTUN or katla(h) in ("ajanlar", "ajan")):
+        return AJAN_SUTUN
     if h in ALT or any(s["id"] == h for s in t["sutunlar"]):
         return h
     hk = katla(h)
@@ -1555,8 +1598,6 @@ def sutun_coz(ad, t, hedef, varsayilan_ajan=False):
     for s in t["sutunlar"]:
         if katla(s["ad"]) == hk:
             return s["id"]
-    if hk in ("ajanlar", "ajan") and ad == "gorev":
-        return ajan_sutunu_bul_veya_ac(ad, t)
     raise Hata(f"Sütun bulunamadı: {h}")
 
 
@@ -1579,7 +1620,14 @@ def kart_ara(t, kid=None, ara=None):
 def kapasite_denetle(t, sid, haric=None):
     if sutun_adi(t, sid) is None:
         raise Hata("Sütun bulunamadı (başkası silmiş olabilir)")
-    kap = ASKIDA_KAP if sid == "askida" else (None if sid in ("bitti", "vazgectik") else t.get("kap", SUTUN_KAP))
+    if sid == AJAN_SUTUN:
+        kap = AJAN_HAVUZ_KAP
+    elif sid == "askida":
+        kap = ASKIDA_KAP
+    elif sid in ("bitti", "vazgectik"):
+        kap = None
+    else:
+        kap = t.get("kap", SUTUN_KAP)
     if kap is None:
         return
     n = sum(1 for k in t["kartlar"] if k["sutun"] == sid and k["id"] != haric)
@@ -1675,6 +1723,8 @@ def islem(o):
         metin, b = kart_metni(o)
         k = {"id": yeni_id(), "metin": temiz(metin, KART_HARF), "renk": renk,
              "cizili": False, "sutun": sid, "zaman": simdi()}
+        if ad == "gorev" and sid not in ALT and sid != AJAN_SUTUN:
+            k["sahip"] = sutun_adi(t, sid)
         tarih_uygula(k, b)
         olay(k, "eklendi", yer=sid)
         tg_haber("yeni", ad, k)
@@ -1689,6 +1739,8 @@ def islem(o):
         kim = temiz(o.get("kim"), 30, "Ajan adı")
         hedef_verildi = bool(str(o.get("sutun") or "").strip())
         sid = sutun_coz(ad, t, o.get("sutun"), varsayilan_ajan=True)
+        if ad == "gorev" and sid in ALT:
+            raise Hata("Ajan görevleri ekibin Askıda/Bitti/Vazgeçtik kutularına eklenmez")
         if sid in ("bitti", "vazgectik"):
             raise Hata("Buraya yeni kart yazılmaz, önce ekleyip sonra taşı")
         kapasite_denetle(t, sid)
@@ -1696,6 +1748,8 @@ def islem(o):
         metin, b = kart_metni(o)
         k = {"id": yeni_id(), "metin": temiz(metin, KART_HARF), "renk": renk,
              "cizili": False, "sutun": sid, "zaman": simdi(), "kaynak": kim}
+        if ad == "gorev" and sid not in ALT and sid != AJAN_SUTUN:
+            k["sahip"] = sutun_adi(t, sid)
         tarih_uygula(k, b)
         olay(k, "eklendi", yer=sid, ajan=kim)
         tg_haber("yeni", ad, k)
@@ -1721,9 +1775,29 @@ def islem(o):
         sid = sutun_coz(ad, t, o.get("sutun"), varsayilan_ajan=True)
         eski = k["sutun"]
         eski_ad = sutun_adi(t, eski)
+        if ad == "gorev" and eski == AJAN_SUTUN and sid in ALT:
+            if sid == "bitti":
+                k["cizili"] = True
+                olay(k, "ustu_cizildi", ajan=kim)
+                olay_yaz("ajan_kart_tasi", ad, f"Ajan görevi tamamlandı (üstü çizildi): {k['metin']}",
+                         kim=kim, id=k["id"], sutun="Ajanlar")
+                serit_kayit = None
+                if o.get("serit") is True:
+                    not_yazi = f"Tamamlandı (Ajanlar): {k['metin']}"
+                    serit_kayit = serit_ekle({"kim": kim, "metin": not_yazi[:SERIT_HARF], "seviye": o.get("seviye")})
+                sonuc = {"id": k["id"], "tahta": ad, "onceki": "Ajanlar", "sutun": AJAN_SUTUN, "sutun_ad": "Ajanlar", "cizili": True}
+                if serit_kayit:
+                    sonuc["serit_id"] = serit_kayit["id"]
+                return sonuc
+            raise Hata("Ajan görevleri ekibin Askıda/Bitti/Vazgeçtik kutularına taşınmaz; Ajanlar havuzunda kalır")
         if sid != eski:
             kapasite_denetle(t, sid, haric=k["id"])
         yerlestir(t, k, sid, o.get("sira"))
+        if ad == "gorev":
+            if sid not in ALT and sid != AJAN_SUTUN:
+                k["sahip"] = sutun_adi(t, sid)
+            elif eski not in ALT and eski != AJAN_SUTUN and sid in ALT:
+                k["sahip"] = sutun_adi(t, eski)
         if sid != eski:
             olay(k, "tasindi", yer=sid, once=eski, ajan=kim)
             olay_yaz("ajan_kart_tasi", ad, f"Kart taşındı ({eski_ad} → {sutun_adi(t, sid)}): {k['metin']}",
@@ -1747,9 +1821,16 @@ def islem(o):
         k = kart_bul(t, o.get("id"))
         sid = o.get("sutun")
         eski = k["sutun"]
+        if ad == "gorev" and eski == AJAN_SUTUN and sid in ALT:
+            raise Hata("Ajan görevleri ekibin Askıda/Bitti/Vazgeçtik kutularına taşınmaz")
         if sid != eski:
             kapasite_denetle(t, sid, haric=k["id"])
         yerlestir(t, k, sid, o.get("sira"))
+        if ad == "gorev":
+            if sid not in ALT and sid != AJAN_SUTUN:
+                k["sahip"] = sutun_adi(t, sid)
+            elif eski not in ALT and eski != AJAN_SUTUN and sid in ALT:
+                k["sahip"] = sutun_adi(t, eski)
         if sid != eski:
             olay(k, "tasindi", yer=sid, once=eski)
             olay_yaz("kart_tasi", ad, f"Kart taşındı ({sutun_adi(t, eski)} → {sutun_adi(t, sid)}): {k['metin']}",
@@ -1804,16 +1885,25 @@ def islem(o):
         if len(t["sutunlar"]) >= SUTUN_MAX:
             raise Hata(f"En çok {SUTUN_MAX} sütun sığar")
         y_ad = temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")
+        if ad in ("gorev", "dosya") and katla(y_ad) in ("ajanlar", "ajan"):
+            raise Hata("Ajanlar ayrı düğmede tutulur, sütun olarak eklenmez")
         t["sutunlar"].append({"id": yeni_id(), "ad": y_ad})
         sutun_sirala(ad, t)
         olay_yaz("sutun_ekle", ad, f"Sütun eklendi: {y_ad}")
 
     elif tip == "sutun_adi":
         t = sutunlu(ad)
+        yeni_ad = temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")
+        if ad in ("gorev", "dosya") and katla(yeni_ad) in ("ajanlar", "ajan"):
+            raise Hata("Ajanlar ayrı düğmede tutulur, sütun olarak eklenmez")
         for s in t["sutunlar"]:
             if s["id"] == o.get("id"):
                 eski_ad = s["ad"]
-                s["ad"] = temiz(o.get("ad"), SUTUN_HARF, "Sütun adı")
+                s["ad"] = yeni_ad
+                if ad == "gorev":
+                    for k in t["kartlar"]:
+                        if k["sutun"] == s["id"]:
+                            k["sahip"] = s["ad"]
                 olay_yaz("sutun_adi", ad, f"Sütun adı değişti: {eski_ad} → {s['ad']}")
                 break
         else:
@@ -1824,7 +1914,7 @@ def islem(o):
         t = sutunlu(ad)
         sid = o.get("id")
         s_ad = sutun_adi(t, sid)
-        if s_ad is None or sid in ALT:
+        if s_ad is None or sid in ALT or sid == AJAN_SUTUN:
             raise Hata("Sütun bulunamadı (başkası silmiş olabilir)")
         kart_say = sum(1 for k in t["kartlar"] if k["sutun"] == sid)
         dosya_say = sum(1 for d in t.get("dosyalar", []) if d["sutun"] == sid)
@@ -1884,7 +1974,8 @@ def islem(o):
             d = next((x for x in t["dosyalar"] if x["id"] == g["id"]), None)
             if not d or d["sutun"] != "cop":
                 raise Hata("Dosya artık çöpte değil, geri alınacak bir şey kalmadı")
-            d["sutun"] = g["sutun"] if any(s["id"] == g["sutun"] for s in t["sutunlar"]) else dosya_sutunu(t, None, d.get("kim"))
+            gs = g["sutun"]
+            d["sutun"] = gs if (gs == AJAN_SUTUN or any(s["id"] == gs for s in t["sutunlar"])) else dosya_sutunu(t, None, d.get("kim"))
             d.pop("kutu_zaman", None)
             d.setdefault("gecmis", []).append({"ne": "copten_dondu", "yer": d["sutun"], "zaman": simdi()})
             return f"Geri geldi: {kisa(d['aciklama'] or d['ad'])} ({nerede} / {sutun_adi(t, d['sutun'])})"
@@ -1900,7 +1991,7 @@ def islem(o):
             d = g["dosya"]
             if not baglanti_mi(d) and not os.path.exists(dosya_yolu(d["id"])):
                 raise Hata("Dosya diskten silinmiş, geri gelemez")
-            if d["sutun"] not in DOSYA_KUTU and not any(s["id"] == d["sutun"] for s in t["sutunlar"]):
+            if d["sutun"] not in DOSYA_KUTU and d["sutun"] != AJAN_SUTUN and not any(s["id"] == d["sutun"] for s in t["sutunlar"]):
                 d["sutun"] = dosya_sutunu(t, None, d["kim"])
             t["dosyalar"].append(d)
             t["dosyalar"].sort(key=lambda x: -x["zaman"])
@@ -1924,9 +2015,10 @@ def islem(o):
         d = dosya_bul(o.get("id"))
         hedef = o.get("sutun")
         if hedef == "geri":
-            hedef = d.get("onceki") if any(s["id"] == d.get("onceki") for s in t["sutunlar"]) \
+            onc = d.get("onceki")
+            hedef = onc if (onc == AJAN_SUTUN or any(s["id"] == onc for s in t["sutunlar"])) \
                 else dosya_sutunu(t, None, d.get("kim"))
-        if hedef not in DOSYA_KUTU and not any(s["id"] == hedef for s in t["sutunlar"]):
+        if hedef not in DOSYA_KUTU and hedef != AJAN_SUTUN and not any(s["id"] == hedef for s in t["sutunlar"]):
             raise Hata("Sütun bulunamadı")
         if hedef != d["sutun"]:
             onceki_ad = DOSYA_KUTU.get(d["sutun"]) or sutun_adi(t, d["sutun"])
@@ -1971,6 +2063,8 @@ def islem(o):
         metin = s["metin"] if len(s["metin"]) <= KART_HARF else s["metin"][:KART_HARF - 1] + "…"
         k = {"id": yeni_id(), "metin": metin, "renk": "mavi", "cizili": False,
              "sutun": sid, "zaman": simdi(), "kaynak": s["kim"]}
+        if ad == "gorev" and sid not in ALT and sid != AJAN_SUTUN:
+            k["sahip"] = sutun_adi(t, sid)
         olay(k, "eklendi", yer=sid, ajan=s["kim"], ajan_zaman=s["zaman"])
         yerlestir(t, k, sid, o.get("sira"))
         D["serit"].remove(s)
@@ -2008,6 +2102,8 @@ def islem(o):
         hedef_tahta = o.get("tahta") or "gorev"
         t = kartli(hedef_tahta)
         sid = sutun_coz(hedef_tahta, t, o.get("sutun"), varsayilan_ajan=True)
+        if hedef_tahta == "gorev" and sid in ALT:
+            raise Hata("Ajan görevleri ekibin Askıda/Bitti/Vazgeçtik kutularına eklenmez")
         if sid in ("bitti", "vazgectik"):
             raise Hata("Buraya yeni kart yazılmaz")
         kapasite_denetle(t, sid)
@@ -2017,6 +2113,8 @@ def islem(o):
         metin, b = kart_metni({"metin": ham})
         k = {"id": yeni_id(), "metin": temiz(metin, KART_HARF), "renk": "mavi",
              "cizili": False, "sutun": sid, "zaman": simdi(), "kaynak": m["kim"]}
+        if hedef_tahta == "gorev" and sid not in ALT and sid != AJAN_SUTUN:
+            k["sahip"] = sutun_adi(t, sid)
         tarih_uygula(k, b)
         olay(k, "eklendi", yer=sid, ajan=m["kim"])
         tg_haber("yeni", hedef_tahta, k)
@@ -2163,7 +2261,7 @@ def metin_ozet(idler=False):
     satir = [f"# Khipu ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')})",
              "Kartlardaki (tarih: ...) deadline ya da tarih aralığıdır. [x] = üstü çizili (yapıldı sayılır).",
              "Dosya indirmek: GET /api/dosya/<id>. Bağlantılar (Drive klasörü vb.) adresiyle yazılır, içerikleri Khipu'da değil."]
-    for t in D["tahtalar"].values():
+    for t_ad, t in D["tahtalar"].items():
         satir.append(f"\n## {t['ad']}")
         if t.get("tuval"):   # karalama tuvali: KARALAMA bölümü
             satir += tuval_metin(t)
@@ -2188,6 +2286,11 @@ def metin_ozet(idler=False):
                 satir.append(f"### {s['ad']} ({len(ds)})")
                 for d in ds:
                     satir.append(dosya_satiri(d) + (f" [id:{d['id']}]" if idler else ""))
+            aj_d = [d for d in t["dosyalar"] if d["sutun"] == AJAN_SUTUN]
+            if aj_d:
+                satir.append(f"### Ajanlar ({len(aj_d)})")
+                for d in aj_d:
+                    satir.append(dosya_satiri(d) + (f" [id:{d['id']}]" if idler else ""))
             ar = [d for d in t["dosyalar"] if d["sutun"] == "arsiv"]
             if ar:
                 satir.append(f"### Arşiv ({len(ar)})")
@@ -2197,13 +2300,18 @@ def metin_ozet(idler=False):
                 satir.append("(boş)")
             continue
         if t["kartli"]:
-            for sid, ad in [(s["id"], s["ad"]) for s in t["sutunlar"]] + [(a, ALT_AD[a]) for a in ALT]:
+            gruplar = [(s["id"], s["ad"]) for s in t["sutunlar"]]
+            if t_ad == "gorev":
+                gruplar.append((AJAN_SUTUN, "Ajanlar"))
+            gruplar += [(a, ALT_AD[a]) for a in ALT]
+            for sid, ad in gruplar:
                 ks = [k for k in t["kartlar"] if k["sutun"] == sid]
-                if not ks and sid in ALT:
+                if not ks and (sid in ALT or sid == AJAN_SUTUN):
                     continue
                 satir.append(f"### {ad} ({len(ks)})")
                 for k in ks:
-                    ek = tarih_ek(k) + (f" (ajan: {k['kaynak']})" if k.get("kaynak") else "") + (f" [id:{k['id']}]" if idler else "")
+                    kimden = f" (kimden: {k['sahip']})" if (sid in ALT and k.get("sahip")) else ""
+                    ek = tarih_ek(k) + kimden + (f" (ajan: {k['kaynak']})" if k.get("kaynak") else "") + (f" [id:{k['id']}]" if idler else "")
                     satir.append(f"- {'[x] ' if k.get('cizili') else ''}{k['metin']}{ek}")
         yazilar = [c["metin"] for c in t["cizimler"] if c["tip"] == "yazi"]
         if t["cizimler"]:
