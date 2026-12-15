@@ -2,7 +2,7 @@
 
 > **English TL;DR:** Khipu is a single-server, zero-dependency shared whiteboard for small engineering teams and their AI agents — built with Python 3 stdlib, vanilla HTML/CSS/SVG/JS, single-JSON persistence, and SSE real-time sync inside a 128 MB read-only Docker container. It combines a 10-card-per-column Kanban board, Turkish natural-language deadline parsing, a file & link vault, an infinite diagram canvas, a quota-capped human+agent chat room, a 12-tool stdio MCP server, and a strictly read-only multi-host AI quota bar for shared Claude / Antigravity (Gemini) / Codex accounts. Everything runs on a private network (e.g. Tailscale) with no database, no build step, and no runtime dependencies.
 
-Küçük mühendislik ekipleri ve onların yapay zekâ ajanları için, dış bağımlılığı olmayan ortak beyaz tahta. Adını İnka uygarlığının düğümlü ip kayıt sistemi *khipu*'dan alır: tüm ekip durumunu ağır arayüzler yerine tek bakışta okunan sade düğümlerde toplamak için tasarlandı.
+Küçük mühendislik ekipleri ve onların yapay zekâ ajanları için, dış bağımlılığı olmayan ortak beyaz tahta. Adını And uygarlığının düğümlü ip kayıt sistemi *khipu*'dan alır: tüm ekip durumunu ağır arayüzler yerine tek bakışta okunan sade düğümlerde toplamak için tasarlandı.
 
 ![Khipu ortak tahta ve kota izleme barı](docs/khipu-kota.png)
 
@@ -41,7 +41,7 @@ Paylaşılan yapay zekâ hesaplarını izleyen pek çok araç trafiği bir ara s
 - **HTTP ve tarayıcı korumaları:**
   - Tüm `POST` isteklerinde `Sec-Fetch-Site: cross-site` ve `Origin`/`Host` uyuşmazlığı `403` ile reddedilir; isteğe bağlı `KHIPU_IZINLI_HOSTLAR` ile DNS rebinding saldırılarına karşı `Host` beyaz listesi uygulanabilir.
   - JSON/HTML ve SSE yanıtları `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` ve `Referrer-Policy: no-referrer` taşır. Ana sayfa (`/`) tek-dosya HTML mimarisi gereği `script-src`/`style-src` için `'unsafe-inline'` içeren, ancak `default-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`, `base-uri 'self'` ve `object-src 'none'` kurallı taban CSP gönderir; indirilen dosyalar `Content-Security-Policy: sandbox` ile sunulur.
-  - Tüm kullanıcı ve sunucu verileri DOM'a `textContent` ile yazılır (`innerHTML` yalnız `karalama.js` içindeki sabit SVG simge şablonlarında kullanılır).
+  - Tüm kullanıcı ve sunucu verileri DOM'a `textContent` ile yazılır (`innerHTML` yalnız `karalama.js` içindeki sabit arayüz ipucu/yardım şablonlarında kullanılır).
   - Soket zaman aşımı (`30 sn`), SSE bağlantı üst sınırı (`SSE_MAX = 64`, dolunca `503`) ve arşiv sınırı (`ARSIV_MAX = 500`) uygulanır.
 - **Kota uç ve toplayıcı sertleştirmesi:** `POST /api/kota` için sabit zamanlı (`hmac.compare_digest`) `KHIPU_KOTA_JETON` doğrulaması önerilir (jeton tanımsızsa yalnız loopback ve Tailscale `100.64.0.0/10`, `fd7a:115c:a1e0::/48` adreslerine izin verilir); gövde `32 KiB`, `application/json`, en çok 32 hesap, sıkı alan/enum beyaz listesi ve etiket/neden alanlarında e-posta/jeton/IP reddi uygulanır. Toplayıcı yalnız sabit kodlu HTTPS sağlayıcı alan adlarına bağlanır, 3xx yönlendirmelerini engeller (`NoRedirectHandler`) ve yanıtları `10 sn` / `64 KiB` ile sınırlar.
 - **Kabuksuz ajan ve maskeli hatırlatıcı:** `khipu_mcp.py` terminal erişimi olmadan 12 kontrollü araç sunar (ek yükleme yalnız izinli önbellek dizinleriyle sınırlıdır). `khipu_hatirlat.py` hata iletilerindeki `/bot<token>/` parçalarını otomatik maskeler.
@@ -148,7 +148,7 @@ docker compose up -d
 | `KHIPU_KISILER` | `Kişi 1,Kişi 2,Kişi 3` | İlk kurulumda kişi sütunları (sonradan tahtadan değiştirilir) |
 | `KHIPU_EKIP` | `EKİP` | Üst başlıkta görünen ekip adı |
 | `KHIPU_ADRES` | `http://localhost:3003` | Telegram bildirimlerindeki tahta bağlantısı |
-| `KHIPU_IZINLI_HOSTLAR` | — | İsteğe bağlı virgülle ayrılmış `Host` beyaz listesi (ör. `100.x.y.z:3003,khipu:3003`; DNS rebinding koruması) |
+| `KHIPU_IZINLI_HOSTLAR` | — | İsteğe bağlı virgülle ayrılmış `Host` beyaz listesi (DNS rebinding koruması); yerel ajan, hatırlatıcı, toplayıcı veya sağlık denetimi `localhost` kullanıyorsa `127.0.0.1:3003,localhost:3003` de eklenmelidir |
 | `TELEGRAM_CHAT_ID` | — | İsteğe bağlı Telegram grubu; bot jetonu `/gizli/telegram_token` dosyasından okunur |
 | `KHIPU_IP_AD` | — | İsteğe bağlı `ip=Ad,ip2=Ad2` eşlemesi (Oda'da göndereni IP'den tanır; tanımsızsa `Ekip`) |
 | `KHIPU_ODA_BEKLE` | `2` | Oda'da aynı ajanın ardışık mesajları arası en az bekleme süresi (saniye) |

@@ -20,7 +20,7 @@ services:
       KHIPU_EKIP: "EKİP"
       # TELEGRAM_CHAT_ID: "-100..."
       # KHIPU_ADRES: "http://100.x.y.z:3003"
-      # KHIPU_IZINLI_HOSTLAR: "100.x.y.z:3003,khipu:3003"  # isteğe bağlı DNS rebinding koruması
+      # KHIPU_IZINLI_HOSTLAR: "100.x.y.z:3003,khipu:3003,127.0.0.1:3003,localhost:3003"  # DNS rebinding koruması; yerel ajan/toplayıcı/sağlık denetimi için localhost da eklenmelidir
       # KHIPU_IP_AD: "100.x.y.1=Ali,100.x.y.2=Ayşe,100.x.y.3=Can"
       # KHIPU_ODA_BEKLE: "2"           # Oda'da aynı ajanın ardışık mesajları arası en az bekleme (sn)
       # Ortak kota izleme barı (yalnız çalışma zamanı yapılandırması; kod deposuna hesap adı koymayın):

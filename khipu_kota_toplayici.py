@@ -588,10 +588,12 @@ def hesap_topla(hesap, *, http_fn=ust_http_json, bellek_onbellek=None, geri_ceki
     aid = temiz_hesap_id(hesap.get("id"))
     if not aid:
         return None
-    etiket = _temiz_etiket(hesap.get("etiket") or aid, 24, aid)
     sag = str(hesap.get("saglayici") or "").strip().lower()
     sag = {"anthropic": "claude", "gemini": "antigravity", "agy": "antigravity",
            "openai": "codex", "chatgpt": "codex"}.get(sag, sag)
+    if sag not in ("claude", "antigravity", "codex"):
+        return None
+    etiket = _temiz_etiket(hesap.get("etiket") or aid[:24], 24, aid[:24])
     taban = {
         "id": aid,
         "etiket": etiket,

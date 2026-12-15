@@ -698,12 +698,15 @@ def test_toplayici_ayristiricilar_ve_guvenlik():
         karisik_ayar = {
             "hesaplar": [
                 {"id": "!!!", "etiket": "Atlanmali", "saglayici": "claude", "kimlik_dosyasi": str(claude_f)},
+                {"id": "gecersiz-sag", "etiket": "Atlanmali 2", "saglayici": "bilinmeyen", "kimlik_dosyasi": str(claude_f)},
+                {"id": "bos-sag", "etiket": "Atlanmali 3", "saglayici": "", "kimlik_dosyasi": str(claude_f)},
                 {"id": "Claude.1", "etiket": "Claude Nokta", "saglayici": "claude", "sira": "bozuk", "kimlik_dosyasi": str(claude_f)},
-                {"id": "agy-bozuk", "etiket": "AGY Bozuk", "saglayici": "antigravity", "kimlik_dosyasi": str(agy_f)},
+                {"id": "uzun-hesap-kimligi-otuz-karakter", "etiket": "yasak@example.com", "saglayici": "antigravity", "kimlik_dosyasi": str(agy_f)},
             ]
         }
         kp = T.payload_olustur(karisik_ayar, http_fn=bozuk_http)
-        assert [h["id"] for h in kp["hesaplar"]] == ["claude-1", "agy-bozuk"], kp
+        assert [h["id"] for h in kp["hesaplar"]] == ["claude-1", "uzun-hesap-kimligi-otuz-karakter"], kp
+        assert len(kp["hesaplar"][1]["etiket"]) <= 24 and kp["hesaplar"][1]["etiket"] == "uzun-hesap-kimligi-otuz-", kp
         assert all(h["durum"] == "bilinmiyor" and h["neden"] == "probe_failed" for h in kp["hesaplar"]), kp
     finally:
         shutil.rmtree(gecici, ignore_errors=True)
