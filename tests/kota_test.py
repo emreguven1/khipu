@@ -131,18 +131,27 @@ def test_app_birim_yardimcilar():
                        "100.128.0.1", "2001:db8::1", "gecersiz", ""):
             assert not A.kota_ip_izinli(red_ip), f"İzinsiz IP kabul edildi: {red_ip}"
 
-        # 2) Weekly-exhausted suppression (haftalik == 0 -> etkin kalan 0, engelleyici sıfırlama haftalık)
+        # 2) Weekly-exhausted suppression (haftalik == 0 -> etkin kalan 0, engelleyici sıfırlama her zaman haftalık)
         now = 1765760000
         h_kilit = {
             "id": "claude-2", "etiket": "Claude 2", "saglayici": "claude", "sira": 20,
             "durum": "ok", "neden": None,
-            "bes_saat": {"kalan": 85, "sifirlama": now + 3600},
+            "bes_saat": {"kalan": 85, "sifirlama": now + 999999},
             "haftalik": {"kalan": 0, "sifirlama": now + 86400},
             "ek_pencereler": [], "guncellendi": now - 30,
         }
         etk = A.kota_etkin(h_kilit, simdi_z=now, bayat_sn=900)
         assert etk["durum"] == "ok" and etk["kalan"] == 0 and etk["haftalik_kilit"] is True, etk
         assert etk["sifirlama"] == now + 86400, etk
+
+        # 2b) KHIPU_IZINLI_HOSTLAR DNS rebinding koruması
+        izinli = frozenset({"khipu.local", "127.0.0.1:3003"})
+        assert A.host_izinli_mi("khipu.local", izinli)
+        assert A.host_izinli_mi("khipu.local:3003", izinli)
+        assert A.host_izinli_mi("127.0.0.1:3003", izinli)
+        assert not A.host_izinli_mi("rebind.evil.example:3003", izinli)
+        assert not A.host_izinli_mi("", izinli)
+        assert A.host_izinli_mi("herhangi.host", frozenset())  # boşsa kapalı (opt-in)
 
         # 3) Bayatlama (staleness) -> bilinmiyor + bayat=True
         h_bayat = dict(h_kilit, haftalik={"kalan": 70, "sifirlama": now + 86400}, guncellendi=now - 1200)
@@ -202,10 +211,11 @@ def test_http_kota_ve_guvenlik():
         "KHIPU_KOTA_HESAPLAR": onkayit,
         "KHIPU_KOTA_BAYAT_SN": "60",
         "KHIPU_KOTA_JETON": jeton,
+        "KHIPU_IZINLI_HOSTLAR": f"127.0.0.1:{port},localhost",
     })
     base = f"http://127.0.0.1:{port}"
     try:
-        # 1) Güvenlik başlıkları + CSP (/)
+        # 1) Güvenlik başlıkları + CSP (/) + DNS rebinding Host reddi
         kod, hdr, body = istek(f"{base}/")
         hdr_l = {k.lower(): v for k, v in hdr.items()}
         assert kod == 200, kod
@@ -214,6 +224,9 @@ def test_http_kota_ve_guvenlik():
         assert hdr_l.get("referrer-policy") == "no-referrer", hdr_l
         csp = hdr_l.get("content-security-policy", "")
         assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp and "object-src 'none'" in csp, csp
+
+        kod_rebind, _, _ = istek(f"{base}/api/durum", basliklar={"Host": "rebind.saldirgan.example"})
+        assert kod_rebind == 403, f"İzinsiz Host engellenmedi: {kod_rebind}"
 
         # 2) Ön-kayıtlı hesaplar ilk açılışta sırayla 'bilinmiyor' görünmeli
         kod, _, body = istek(f"{base}/api/kota")
@@ -282,6 +295,7 @@ def test_http_kota_ve_guvenlik():
 
         # SSE dinleyicisi aç: kota push geldiğinde sürüm artmadan yeni kota gelmeli
         sse_olaylar = []
+        sse_baslik = {}
         sse_hazir = threading.Event()
         sse_dur = threading.Event()
 
@@ -289,6 +303,7 @@ def test_http_kota_ve_guvenlik():
             req = urllib.request.Request(f"{base}/api/akis")
             try:
                 with urllib.request.urlopen(req, timeout=8) as r:
+                    sse_baslik.update({k.lower(): v for k, v in r.headers.items()})
                     while not sse_dur.is_set():
                         satir = r.readline().decode("utf-8", "replace")
                         if not satir:
@@ -304,6 +319,9 @@ def test_http_kota_ve_guvenlik():
         t_sse = threading.Thread(target=sse_oku, daemon=True)
         t_sse.start()
         assert sse_hazir.wait(4), "SSE ilk verisi gelmedi"
+        assert sse_baslik.get("x-frame-options") == "DENY", sse_baslik
+        assert sse_baslik.get("x-content-type-options") == "nosniff", sse_baslik
+        assert sse_baslik.get("referrer-policy") == "no-referrer", sse_baslik
 
         # Geçerli Bearer push -> 200 + SSE yayını + sürüm DEĞİŞMEMELİ
         kod, _, body = istek(f"{base}/api/kota", metod="POST", govde=ornek_push,
@@ -321,15 +339,11 @@ def test_http_kota_ve_guvenlik():
         assert k_map["claude-1"]["haftalik"]["kalan"] == 95
         assert k_map["claude-1"]["etiket"] == "Claude 1"  # ön-kayıtlı etiket korundu
 
-        # Aynı veri tekrar gönderilirse degisti=False olmalı
-        kod, _, body = istek(f"{base}/api/kota", metod="POST", govde=ornek_push,
-                             basliklar={"X-Kota-Jeton": jeton})
-        assert kod == 200 and json.loads(body)["degisti"] is False, body
-
-        # Başka makine X-Kota-Jeton ile codex-1'i güncellerse claude-1 ezilmemeli (birleştirme)
+        # Yavaş toplayıcı saati gönderilse bile sunucu taze simdi() damgalamalı; birleştirme diğer hesapları ezmemeli
         kod, _, body = istek(f"{base}/api/kota", metod="POST", govde={
             "id": "codex-1", "saglayici": "codex", "durum": "ok",
             "bes_saat": None, "haftalik": {"kalan": 99, "sifirlama": int(time.time()) + 500000},
+            "guncellendi": int(time.time()) - 3600,
         }, basliklar={"X-Kota-Jeton": jeton})
         assert kod == 200, (kod, body)
         _, _, kb = istek(f"{base}/api/kota")
@@ -338,7 +352,36 @@ def test_http_kota_ve_guvenlik():
         km = {h["id"]: h for h in kj["hesaplar"]}
         assert km["claude-1"]["haftalik"]["kalan"] == 95
         assert km["codex-1"]["haftalik"]["kalan"] == 99
+        assert abs(km["codex-1"]["guncellendi"] - kj["sunucu_z"]) <= 5, "Sunucu taze saat damgalamadı!"
         assert km["agy-1"]["durum"] == "bilinmiyor"
+
+        # Geçici hata (rate_limited) son geçerli okumayı ve guncellendi'yi korumalı; auth_expired hemen temizlemeli
+        onceki_gunc = km["claude-1"]["guncellendi"]
+        kod, _, _ = istek(f"{base}/api/kota", metod="POST", govde={
+            "id": "claude-1", "saglayici": "claude", "durum": "bilinmiyor", "neden": "rate_limited",
+            "bes_saat": None, "haftalik": None,
+        }, basliklar={"X-Kota-Jeton": jeton})
+        assert kod == 200
+        km_gecici = {h["id"]: h for h in json.loads(istek(f"{base}/api/kota")[2])["hesaplar"]}
+        assert km_gecici["claude-1"]["durum"] == "ok", km_gecici["claude-1"]
+        assert km_gecici["claude-1"]["haftalik"]["kalan"] == 95, km_gecici["claude-1"]
+        assert km_gecici["claude-1"]["guncellendi"] == onceki_gunc, km_gecici["claude-1"]
+        assert km_gecici["claude-1"]["neden"] == "rate_limited", km_gecici["claude-1"]
+
+        kod, _, _ = istek(f"{base}/api/kota", metod="POST", govde={
+            "id": "claude-1", "saglayici": "claude", "durum": "bilinmiyor", "neden": "auth_expired",
+            "bes_saat": None, "haftalik": None,
+        }, basliklar={"X-Kota-Jeton": jeton})
+        assert kod == 200
+        km_auth = {h["id"]: h for h in json.loads(istek(f"{base}/api/kota")[2])["hesaplar"]}
+        assert km_auth["claude-1"]["durum"] == "bilinmiyor" and km_auth["claude-1"]["haftalik"] is None, km_auth["claude-1"]
+
+        # Sonraki testler için claude-1'i tekrar 95'e getir
+        kod, _, _ = istek(f"{base}/api/kota", metod="POST", govde={
+            "id": "claude-1", "saglayici": "claude", "durum": "ok",
+            "bes_saat": None, "haftalik": {"kalan": 95, "sifirlama": int(time.time()) + 86400},
+        }, basliklar={"X-Kota-Jeton": jeton})
+        assert kod == 200
 
         # ?bicim=metin haftalık kilit bastırmasını göstermeli
         kod, _, tb = istek(f"{base}/api/kota?bicim=metin")
@@ -642,6 +685,26 @@ def test_toplayici_ayristiricilar_ve_guvenlik():
         assert kuru_j["hesaplar"][0]["neden"] == "auth_expired"
         assert kuru_j["hesaplar"][1]["neden"] == "offline"
         assert "sk-ant-" not in proc.stdout and gecici not in proc.stdout
+
+        # 8) ID temizleme + beklenmeyen istisna izolasyonu (tek bozuk hesap tüm yığını çökertmemeli)
+        assert T.temiz_hesap_id("Claude.1") == "claude-1"
+        assert T.temiz_hesap_id("!!!") is None
+
+        def bozuk_http(url, **ek):
+            if url == T.CLAUDE_USAGE_URL:
+                raise RuntimeError("beklenmeyen ayrıştırma hatası")
+            return ["liste-ama-sozluk-degil"]
+
+        karisik_ayar = {
+            "hesaplar": [
+                {"id": "!!!", "etiket": "Atlanmali", "saglayici": "claude", "kimlik_dosyasi": str(claude_f)},
+                {"id": "Claude.1", "etiket": "Claude Nokta", "saglayici": "claude", "sira": "bozuk", "kimlik_dosyasi": str(claude_f)},
+                {"id": "agy-bozuk", "etiket": "AGY Bozuk", "saglayici": "antigravity", "kimlik_dosyasi": str(agy_f)},
+            ]
+        }
+        kp = T.payload_olustur(karisik_ayar, http_fn=bozuk_http)
+        assert [h["id"] for h in kp["hesaplar"]] == ["claude-1", "agy-bozuk"], kp
+        assert all(h["durum"] == "bilinmiyor" and h["neden"] == "probe_failed" for h in kp["hesaplar"]), kp
     finally:
         shutil.rmtree(gecici, ignore_errors=True)
 

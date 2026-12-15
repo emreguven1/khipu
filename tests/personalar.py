@@ -1799,6 +1799,21 @@ class Kota(Persona):
         "KHIPU_KOTA_BAYAT_SN": "900",
     }
 
+    def __init__(self, pw, tarayici, cikti, goster):
+        super().__init__(pw, tarayici, cikti, goster)
+        # Sunucu açılmadan önce kota.json'a eski (bayat) bir kayıt koy: sunucu taze POST'ları simdi() ile damgalar
+        simdi = int(time.time())
+        bayat_kayit = {
+            "hesaplar": [{
+                "id": "codex-2", "etiket": "Codex-2", "saglayici": "codex", "durum": "ok",
+                "bes_saat": {"kalan": 91, "sifirlama": simdi + 7200},
+                "haftalik": {"kalan": 80, "sifirlama": simdi + 259200},
+                "guncellendi": simdi - 1800,
+            }]
+        }
+        with open(os.path.join(self.sunucu.veri, "kota.json"), "w", encoding="utf-8") as f:
+            json.dump(bayat_kayit, f, ensure_ascii=False)
+
     def _pop_icerde(self, s, vw, vh):
         b = s.locator("#kota-pop").bounding_box()
         return (
@@ -1814,7 +1829,19 @@ class Kota(Persona):
         sv = self.sunucu
         simdi = int(time.time())
 
-        # Gerçekçi 6 hesap gönder; 7. hesap (codex-3) ön-kayıtlı çevrimdışı 'bilinmiyor' olarak kalır
+        # Anonim örnek kartlar ve ajan notu (tahta canlı ve dengeli görünsün)
+        for sutun_ad, metin, renk in (
+            ("Ali", "API şema dokümantasyonu", "sari"),
+            ("Ayşe", "Önbellek süre testi", "yesil"),
+            ("Can", "CI boru hattı güncellemesi", "mavi"),
+            ("Ortak", "Sürüm kontrol listesi", "sari"),
+        ):
+            sv.islem(tip="kart_ekle", tahta="gorev", sutun=sv.sutun_id("gorev", sutun_ad), metin=metin, renk=renk)
+        sv.islem(tip="kart_ekle", tahta="gorev", sutun="askida", metin="Yük testi senaryosu", renk="sari")
+        sv.islem(tip="kart_ekle", tahta="gorev", sutun="bitti", metin="Kota barı tasarımı", renk="yesil")
+        sv.islem(tip="serit_ekle", kim="Hermes", metin="Kota izleme uç noktaları doğrulandı", seviye="bilgi")
+
+        # 5 taze hesap gönder; codex-2 kota.json'dan bayat (>900 sn), codex-3 ön-kayıtlı çevrimdışı kalır
         kod, j, _ = sv.api("api/kota", {
             "mod": "birlestir",
             "hesaplar": [
@@ -1823,38 +1850,27 @@ class Kota(Persona):
                     "bes_saat": {"kalan": 78, "sifirlama": simdi + 8100},
                     "haftalik": {"kalan": 64, "sifirlama": simdi + 302400},
                     "ek_pencereler": [{"ad": "Sonnet", "kalan": 84, "sifirlama": simdi + 302400}],
-                    "guncellendi": simdi - 60,
                 },
                 {
                     "id": "claude-2", "etiket": "Claude-2", "saglayici": "claude", "durum": "ok",
                     "bes_saat": {"kalan": 86, "sifirlama": simdi + 9000},
                     "haftalik": {"kalan": 0, "sifirlama": simdi + 172800},
-                    "guncellendi": simdi - 45,
                 },
                 {
                     "id": "agy-1", "etiket": "AGY-1", "saglayici": "antigravity", "durum": "ok",
                     "bes_saat": {"kalan": 72, "sifirlama": simdi + 10800},
                     "haftalik": None,
-                    "ek_pencereler": [{"ad": "Claude (AGY)", "kalan": 45, "sifirlama": simdi + 10800}],
-                    "guncellendi": simdi - 90,
+                    "ek_pencereler": [{"ad": "Claude (AGY)", "kalan": 0, "sifirlama": simdi + 10800}],
                 },
                 {
                     "id": "agy-2", "etiket": "AGY-2", "saglayici": "antigravity", "durum": "ok",
                     "bes_saat": {"kalan": 34, "sifirlama": simdi + 5400},
                     "haftalik": None,
-                    "guncellendi": simdi - 120,
                 },
                 {
                     "id": "codex-1", "etiket": "Codex-1", "saglayici": "codex", "durum": "ok",
                     "bes_saat": {"kalan": 12, "sifirlama": simdi + 3600},
                     "haftalik": {"kalan": 58, "sifirlama": simdi + 259200},
-                    "guncellendi": simdi - 30,
-                },
-                {
-                    "id": "codex-2", "etiket": "Codex-2", "saglayici": "codex", "durum": "ok",
-                    "bes_saat": {"kalan": 91, "sifirlama": simdi + 7200},
-                    "haftalik": {"kalan": 80, "sifirlama": simdi + 259200},
-                    "guncellendi": simdi - 1800,
                 },
             ],
         })
@@ -1887,6 +1903,11 @@ class Kota(Persona):
             cls = oge.get_attribute("class") or ""
             txt = (oge.locator(".kota-yuz").text_content() or "").strip()
             self.kontrol(sinif in cls and txt == yazi, f"{kid} beklenmedik durum: class={cls!r}, yuz={txt!r}")
+        # Tükendi ek havuzu olan AGY-1 çipinde uyarı noktası görünmeli, Claude-1'de görünmemeli
+        self.kontrol(s.locator("#kota-bar .kota-oge[data-kid='agy-1'] .kota-ek-uyari").count() == 1,
+                     "tükenen ek havuz için .kota-ek-uyari noktası görünmüyor")
+        self.kontrol(s.locator("#kota-bar .kota-oge[data-kid='claude-1'] .kota-ek-uyari").count() == 0,
+                     "dolu ek havuzda gereksiz .kota-ek-uyari noktası var")
 
         r_masa = self.duzen(s, "kota masaüstü 1280")
         self.kontrol(not r_masa["yatayTasma"], "1280px'te sayfa yana taşıyor")
@@ -1911,13 +1932,15 @@ class Kota(Persona):
         s.locator("#kota-bar .kota-oge[data-kid='codex-3']").hover()
         self.kontrol(self.bekle(lambda: "bilinmiyor" in pop.inner_text().lower()), "çevrimdışı hesapta 'bilinmiyor' yok")
 
-        # Escape ile kapatma + klavye focus ile açma
+        # Escape ile kapatma + klavye focus ile Antigravity ('Havuz kotası' etiketi + ek havuz) açma
         s.keyboard.press("Escape")
         self.kontrol(self.bekle(lambda: not pop.is_visible()), "Escape #kota-pop'u kapatmadı")
         s.locator("#kota-bar .kota-oge[data-kid='agy-1']").focus()
         pop.wait_for(state="visible", timeout=2000)
         self.kontrol(self._pop_icerde(s, 1280, 800), "klavye focus #kota-pop viewport dışına taşıyor")
-        self.kontrol("Claude (AGY)" in pop.inner_text(), "ek_pencereler (Claude AGY) popover'da görünmüyor")
+        agy_txt = pop.inner_text()
+        self.kontrol("Havuz kotası" in agy_txt, f"Antigravity popover'ında 'Havuz kotası' etiketi yok: {agy_txt!r}")
+        self.kontrol("Claude (AGY)" in agy_txt, "ek_pencereler (Claude AGY) popover'da görünmüyor")
         s.keyboard.press("Escape")
         self.kontrol(self.bekle(lambda: not pop.is_visible()), "klavye focus sonrası Escape #kota-pop'u kapatmadı")
 
@@ -1931,7 +1954,6 @@ class Kota(Persona):
                 "id": "codex-1", "etiket": "Codex-1", "saglayici": "codex", "durum": "ok",
                 "bes_saat": {"kalan": 68, "sifirlama": simdi + 10800},
                 "haftalik": {"kalan": 74, "sifirlama": simdi + 259200},
-                "guncellendi": int(time.time()),
             }],
         })
         self.kontrol(kod2 == 200, f"canlı POST /api/kota başarısız: {kod2}")

@@ -57,6 +57,19 @@ _GIZLI_RX = re.compile(
     r"(@|\beyJ[A-Za-z0-9_-]{6,}|\bsk-[A-Za-z0-9_-]{6,}|\bya29\.[A-Za-z0-9._-]{6,}|"
     r"\bAIza[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b)"
 )
+KOTA_ID_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def temiz_hesap_id(ham):
+    """Hesap kimliğini Khipu sunucusunun KOTA_ID_RX kuralına uyarlar; geçersizse None."""
+    s = str(ham or "").strip().lower()
+    if not s:
+        return None
+    if KOTA_ID_RX.fullmatch(s):
+        return s
+    s = re.sub(r"[^a-z0-9_-]+", "-", s).strip("-_")[:32]
+    s = re.sub(r"^[^a-z0-9]+", "", s)
+    return s if KOTA_ID_RX.fullmatch(s) else None
 
 
 class UstIstekHatasi(Exception):
@@ -503,10 +516,15 @@ def _antigravity_sorgula(hesap, http_fn=ust_http_json, bellek_onbellek=None, sim
             basliklar={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
             govde_bayt=govde,
         )
-        token = str((yanit or {}).get("access_token") or "").strip()
+        if not isinstance(yanit, dict):
+            raise UstIstekHatasi("probe_failed")
+        token = str(yanit.get("access_token") or "").strip()
         if not token:
             raise UstIstekHatasi("auth_expired")
-        omur = int((yanit or {}).get("expires_in") or 3000)
+        try:
+            omur = int(yanit.get("expires_in") or 3000)
+        except (TypeError, ValueError):
+            omur = 3000
         if bellek_onbellek is not None:
             bellek_onbellek[aid] = {"token": token, "bitis": simdi_z + max(120, omur)}
 
@@ -524,7 +542,7 @@ def _antigravity_sorgula(hesap, http_fn=ust_http_json, bellek_onbellek=None, sim
         }
     }).encode("utf-8")
     load_res = http_fn(AGY_LOAD_URL, metod="POST", basliklar=ortak_baslik, govde_bayt=load_govde)
-    proje = (load_res or {}).get("cloudaicompanionProject")
+    proje = load_res.get("cloudaicompanionProject") if isinstance(load_res, dict) else None
     if isinstance(proje, dict):
         proje = proje.get("id")
     proje_id = str(proje or "").strip()
@@ -567,8 +585,10 @@ class GeriCekilme:
 def hesap_topla(hesap, *, http_fn=ust_http_json, bellek_onbellek=None, geri_cekilme=None, simdi_z=None):
     """Tek hesap için temizlenmiş Khipu kota kaydı döndürür (asla sır içermez)."""
     simdi_z = int(time.time()) if simdi_z is None else int(simdi_z)
-    aid = str(hesap.get("id") or "").strip().lower()
-    etiket = _temiz_etiket(hesap.get("etiket") or aid, 24, aid or "Hesap")
+    aid = temiz_hesap_id(hesap.get("id"))
+    if not aid:
+        return None
+    etiket = _temiz_etiket(hesap.get("etiket") or aid, 24, aid)
     sag = str(hesap.get("saglayici") or "").strip().lower()
     sag = {"anthropic": "claude", "gemini": "antigravity", "agy": "antigravity",
            "openai": "codex", "chatgpt": "codex"}.get(sag, sag)
@@ -581,22 +601,27 @@ def hesap_topla(hesap, *, http_fn=ust_http_json, bellek_onbellek=None, geri_ceki
         "bes_saat": None,
         "haftalik": None,
         "ek_pencereler": [],
-        "guncellendi": simdi_z,
     }
     if "sira" in hesap and hesap.get("sira") is not None and not isinstance(hesap.get("sira"), bool):
-        taban["sira"] = int(hesap["sira"])
+        try:
+            sr = int(hesap["sira"])
+            if 0 <= sr <= 9999:
+                taban["sira"] = sr
+        except (TypeError, ValueError):
+            pass
 
     if geri_cekilme is not None and geri_cekilme.bekleniyor_mu(aid, simdi_z=simdi_z):
         taban["neden"] = "rate_limited"
         return taban
 
     try:
+        hesap_temiz = {**hesap, "id": aid}
         if sag == "claude":
-            sonuc = _claude_sorgula(hesap, http_fn=http_fn, simdi_z=simdi_z)
+            sonuc = _claude_sorgula(hesap_temiz, http_fn=http_fn, simdi_z=simdi_z)
         elif sag == "codex":
-            sonuc = _codex_sorgula(hesap, http_fn=http_fn, simdi_z=simdi_z)
+            sonuc = _codex_sorgula(hesap_temiz, http_fn=http_fn, simdi_z=simdi_z)
         elif sag == "antigravity":
-            sonuc = _antigravity_sorgula(hesap, http_fn=http_fn, bellek_onbellek=bellek_onbellek, simdi_z=simdi_z)
+            sonuc = _antigravity_sorgula(hesap_temiz, http_fn=http_fn, bellek_onbellek=bellek_onbellek, simdi_z=simdi_z)
         else:
             raise UstIstekHatasi("unsupported")
         if geri_cekilme is not None:
@@ -613,16 +638,26 @@ def hesap_topla(hesap, *, http_fn=ust_http_json, bellek_onbellek=None, geri_ceki
         taban["durum"] = "bilinmiyor"
         taban["neden"] = h.neden
         return taban
+    except Exception:
+        taban["durum"] = "bilinmiyor"
+        taban["neden"] = "probe_failed"
+        return taban
 
 
 def payload_olustur(ayar, *, http_fn=ust_http_json, bellek_onbellek=None, geri_cekilme=None, simdi_z=None):
     hesaplar = []
+    gorulen = set()
     for h in (ayar.get("hesaplar") or [])[:32]:
-        if isinstance(h, dict) and h.get("id"):
-            hesaplar.append(hesap_topla(
-                h, http_fn=http_fn, bellek_onbellek=bellek_onbellek,
-                geri_cekilme=geri_cekilme, simdi_z=simdi_z,
-            ))
+        if not isinstance(h, dict) or not h.get("id"):
+            continue
+        kayit = hesap_topla(
+            h, http_fn=http_fn, bellek_onbellek=bellek_onbellek,
+            geri_cekilme=geri_cekilme, simdi_z=simdi_z,
+        )
+        if kayit is None or kayit["id"] in gorulen:
+            continue
+        gorulen.add(kayit["id"])
+        hesaplar.append(kayit)
     return {"mod": "birlestir", "hesaplar": hesaplar}
 
 

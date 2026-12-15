@@ -122,6 +122,10 @@ KOTA_NEDENLER = frozenset({
     "auth_expired", "rate_limited", "probe_failed", "offline", "stale", "unsupported", "unknown",
     "cevrimdisi", "yetkisiz", "limit", "zaman_asimi", "desteklenmiyor", "hata",
 })
+KOTA_GECICI_NEDENLER = frozenset({
+    "rate_limited", "probe_failed", "offline", "hata",
+    "cevrimdisi", "limit", "zaman_asimi",
+})
 KOTA_ID_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 KOTA_GIZLI_RX = re.compile(
     r"(@|"
@@ -170,6 +174,31 @@ def _kota_jeton_yukle():
 
 KOTA_JETON = _kota_jeton_yukle()
 KOTA_ACIK = os.environ.get("KHIPU_KOTA_ACIK", "").strip().lower() in ("1", "true", "evet")
+
+
+def _izinli_hostlar_yukle():
+    ham = os.environ.get("KHIPU_IZINLI_HOSTLAR", "")
+    return frozenset(h.strip().lower() for h in ham.split(",") if h.strip())
+
+
+IZINLI_HOSTLAR = _izinli_hostlar_yukle()
+
+
+def host_izinli_mi(host_hdr, izinli=None):
+    """İsteğe bağlı KHIPU_IZINLI_HOSTLAR DNS rebinding koruması."""
+    liste = IZINLI_HOSTLAR if izinli is None else izinli
+    if not liste:
+        return True
+    ham = str(host_hdr or "").strip().lower()
+    if not ham:
+        return False
+    if ham in liste:
+        return True
+    try:
+        hp = urlparse("http://" + ham)
+        return bool(hp.hostname and hp.hostname.lower() in liste)
+    except ValueError:
+        return False
 
 kilit = threading.RLock()
 dinleyiciler = set()
@@ -896,7 +925,7 @@ def _kota_ek_denetle(liste):
     return sonuc
 
 
-def kota_hesap_denetle(o, mevcut=None):
+def kota_hesap_denetle(o, mevcut=None, sunucu_damgasi=False):
     """Tek bir kota hesabını sıkı şema/enum/gizli-sızıntı kurallarıyla doğrular."""
     if not isinstance(o, dict):
         raise Hata("Hesap nesne olmalı")
@@ -962,6 +991,8 @@ def kota_hesap_denetle(o, mevcut=None):
             guncellendi = max(0, min(simdi() + 60, int(g_ham)))
     else:
         guncellendi = simdi() if durum == "ok" else (mevcut.get("guncellendi") if mevcut else None)
+    if sunucu_damgasi and durum == "ok":
+        guncellendi = simdi()
 
     return {
         "id": aid,
@@ -1121,17 +1152,11 @@ def kota_etkin(hesap, simdi_z=None, bayat_sn=None):
     b = hesap.get("bes_saat")
     h = hesap.get("haftalik")
     if h is not None and h.get("kalan") == 0:
-        h_rst = h.get("sifirlama")
-        b_rst = b.get("sifirlama") if b else None
-        if h_rst is not None and (b_rst is None or b_rst <= h_rst):
-            rst = h_rst
-        else:
-            rst = b_rst if b_rst is not None else h_rst
         return {
             "durum": "ok",
             "bayat": False,
             "kalan": 0,
-            "sifirlama": rst,
+            "sifirlama": h.get("sifirlama"),
             "haftalik_kilit": True,
         }
     adaylar = [w for w in (b, h) if w is not None and w.get("kalan") is not None]
@@ -1249,9 +1274,25 @@ def kota_guncelle(o):
         if isinstance(aid, str) and aid in gorulen:
             raise Hata(f"Yinelenen hesap id: {aid}")
         mevcut = yeni_harita.get(aid) if isinstance(aid, str) else None
-        h = kota_hesap_denetle(oge, mevcut=mevcut)
+        h = kota_hesap_denetle(oge, mevcut=mevcut, sunucu_damgasi=True)
         if h["id"] in KOTA_ONKAYIT and "sira" not in oge:
             h["sira"] = KOTA_ONKAYIT[h["id"]]["sira"]
+        if (
+            mod == "birlestir"
+            and mevcut
+            and mevcut.get("durum") == "ok"
+            and (mevcut.get("bes_saat") is not None or mevcut.get("haftalik") is not None)
+            and h["durum"] == "bilinmiyor"
+            and h["bes_saat"] is None
+            and h["haftalik"] is None
+            and (h["neden"] is None or h["neden"] in KOTA_GECICI_NEDENLER)
+        ):
+            # Geçici hatalarda (429/ağ kesintisi) son geçerli okumayı koru; bayatlama süresine bırak
+            h["durum"] = "ok"
+            h["bes_saat"] = mevcut.get("bes_saat")
+            h["haftalik"] = mevcut.get("haftalik")
+            h["ek_pencereler"] = mevcut.get("ek_pencereler") or []
+            h["guncellendi"] = mevcut.get("guncellendi")
         if h["id"] not in yeni_harita and len(yeni_harita) >= KOTA_MAX_HESAP:
             raise Hata(f"En çok {KOTA_MAX_HESAP} hesap saklanabilir")
         yeni_harita[h["id"]] = h
@@ -2730,7 +2771,13 @@ class Isleyici(BaseHTTPRequestHandler):
         except ValueError:
             raise Hata("JSON bekleniyor")
 
+    def _host_denetle(self):
+        return host_izinli_mi(self.headers.get("Host"))
+
     def do_GET(self):
+        if not self._host_denetle():
+            self.close_connection = True
+            return self.cevap(403, {"hata": "İzin verilmeyen Host başlığı"})
         yol = urlparse(self.path).path
         if yol in ("/", "/index.html"):
             with open(os.path.join(STATIK, "index.html"), "rb") as f:
@@ -2981,16 +3028,22 @@ class Isleyici(BaseHTTPRequestHandler):
 
     def akis(self):
         q = queue.Queue(maxsize=1)
+        dolu = False
         with kilit:
             if len(dinleyiciler) >= SSE_MAX:
-                return self.cevap(503, {"hata": "Çok fazla canlı bağlantı"})
-            ilk = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
-            dinleyiciler.add(q)
+                dolu = True
+            else:
+                ilk = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
+                dinleyiciler.add(q)
+        if dolu:
+            return self.cevap(503, {"hata": "Çok fazla canlı bağlantı"})
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
@@ -3013,6 +3066,9 @@ class Isleyici(BaseHTTPRequestHandler):
             dinleyiciler.discard(q)
 
     def do_POST(self):
+        if not self._host_denetle():
+            self.close_connection = True
+            return self.cevap(403, {"hata": "İzin verilmeyen Host başlığı"})
         yol = urlparse(self.path).path
         if not self._csrf_denetle():
             self.close_connection = True

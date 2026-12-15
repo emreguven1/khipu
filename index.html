@@ -94,7 +94,8 @@ main{position:absolute;top:calc(110px + var(--kota-h));left:0;right:0;bottom:28p
 .kota-dolgu{display:block;height:100%;background:var(--kr);border-radius:1px}
 .kota-oge.k-bilinmiyor .kota-iz{opacity:.55}
 .kota-yuz{font-variant-numeric:tabular-nums;min-width:3ch;text-align:right;font-weight:500;color:var(--kr)}
-.kota-oge.k-bilinmiyor .kota-yuz{font-size:10px;font-weight:400;font-style:italic;min-width:auto}
+.kota-oge.k-bilinmiyor .kota-yuz,.kota-yuz.bilinmiyor{font-size:9.5px;letter-spacing:-.01em;font-weight:400;font-style:italic;min-width:auto}
+.kota-ek-uyari{width:5px;height:5px;border-radius:50%;background:var(--terra);flex:none}
 
 /* kota detay açılır kutusu (body üzerinde fixed: bar scroll kesmez) */
 .kota-pop{position:fixed;z-index:55;width:284px;max-width:calc(100vw - 16px);background:var(--zemin);
@@ -547,7 +548,8 @@ const KOTA_NEDEN = {
   cevrimdisi: "bağlı makine çevrimdışı", offline: "bağlı makine çevrimdışı",
   yetkisiz: "oturum süresi doldu", auth_expired: "oturum süresi doldu",
   limit: "hız sınırı aşıldı", rate_limited: "hız sınırı aşıldı",
-  zaman_asimi: "zaman aşımı", desteklenmiyor: "desteklenmiyor",
+  zaman_asimi: "zaman aşımı", desteklenmiyor: "desteklenmiyor", unsupported: "desteklenmiyor",
+  stale: "bayat veri", hata: "geçici hata",
   probe_failed: "sorgu başarısız", unknown: "veri yok"
 };
 fetch("api/kim").then(r => r.ok ? r.json() : null).then(j => {
@@ -800,7 +802,9 @@ function kotaHesapOzet(h, simdiZ, bayatSn) {
     else if (haf !== null) etkin = haf;
   }
   if (durumKod === "canli" && etkin === null) durumKod = "bilinmiyor";
-  return {bes, haf, etkin, durumKod, renk: kotaRenkSinif(etkin), bayat, guncelVar};
+  const ekDolu = durumKod === "canli" && etkin !== null && etkin > 0 && Array.isArray(h.ek_pencereler)
+    && h.ek_pencereler.some(p => kotaKalan(p) === 0);
+  return {bes, haf, etkin, durumKod, renk: kotaRenkSinif(etkin), bayat, guncelVar, ekDolu};
 }
 function kotaPopKapat() {
   clearTimeout(kotaKapatZ); kotaKapatZ = null;
@@ -866,7 +870,8 @@ function kotaPopAc(kid, btn) {
   if (oz.durumKod === "canli" && oz.haf === 0) {
     ogeler.push(el("div", {class: "kp-uyari", text: "Haftalık kota doldu — haftalık sıfırlamaya kadar etkin kota %0"}));
   }
-  ogeler.push(kotaPencereSatir("5 saatlik kota", h.bes_saat, soluk, simdiZ));
+  const birincilAd = h.saglayici === "antigravity" ? "Havuz kotası" : "5 saatlik kota";
+  ogeler.push(kotaPencereSatir(birincilAd, h.bes_saat, soluk, simdiZ));
   ogeler.push(kotaPencereSatir("Haftalık kota", h.haftalik, soluk, simdiZ));
   if (Array.isArray(h.ek_pencereler) && h.ek_pencereler.length) {
     ogeler.push(el("div", {class: "kp-ekler"},
@@ -905,7 +910,8 @@ function kotaBtn(h, oz) {
     el("span", {class: "kota-sag", text: sagKisa}),
     el("span", {class: "kota-ad", text: h.etiket || h.id}),
     el("span", {class: "kota-iz"}, dolgu),
-    el("span", {class: "kota-yuz", text: yuzText}));
+    oz.ekDolu ? el("span", {class: "kota-ek-uyari", title: "Ek havuzlardan biri tükendi", "aria-hidden": "true"}) : null,
+    el("span", {class: "kota-yuz" + (oz.etkin === null ? " bilinmiyor" : ""), text: yuzText}));
   b.addEventListener("pointerenter", e => {
     if (e.pointerType === "touch") return;
     clearTimeout(kotaKapatZ);
@@ -952,7 +958,7 @@ function kotaCiz() {
   const ozetler = new Map(hesaplar.map(h => [h.id, kotaHesapOzet(h, simdiZ, bayatSn)]));
   const imza = JSON.stringify(gruplar.map(g => g.map(h => {
     const o = ozetler.get(h.id);
-    return [h.id, h.etiket, h.saglayici, o.etkin, o.durumKod, o.renk];
+    return [h.id, h.etiket, h.saglayici, o.etkin, o.durumKod, o.renk, o.ekDolu];
   })));
   if (bar.dataset.imza !== imza) {
     const odakEl = document.activeElement && document.activeElement.closest && document.activeElement.closest("#kota-bar .kota-oge");

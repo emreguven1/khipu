@@ -1,44 +1,58 @@
 # Khipu
 
-Küçük mühendislik ekipleri ve onların yapay zekâ ajanları için **sıfır bağımlılıklı**, tek bakışta okunan ortak beyaz tahta.
+> **English TL;DR:** Khipu is a single-server, zero-dependency shared whiteboard for small engineering teams and their AI agents — built with Python 3 stdlib, vanilla HTML/CSS/SVG/JS, single-JSON persistence, and SSE real-time sync inside a 128 MB read-only Docker container. It combines a 10-card-per-column Kanban board, Turkish natural-language deadline parsing, a file & link vault, an infinite diagram canvas, a quota-capped human+agent chat room, a 12-tool stdio MCP server, and a strictly read-only multi-host AI quota bar for shared Claude / Antigravity (Gemini) / Codex accounts. Everything runs on a private network (e.g. Tailscale) with no database, no build step, and no runtime dependencies.
 
-Kart yaz, sürükle, üstünü çiz, tarih ekle, dosya ya da bağlantı bırak, sonsuz tuvalde mimari çiz, ajanlarla kontrollü odada yazış ve paylaşılan yapay zekâ hesaplarının kalan kotasını üst çubuktan anlık izle — hepsi tek bir Python standart kitaplık sunucusu, saf HTML/CSS/SVG/JS arayüzü ve 128 MB bellek bütçesi içinde.
+Küçük mühendislik ekipleri ve onların yapay zekâ ajanları için, dış bağımlılığı olmayan ortak beyaz tahta. Adını İnka uygarlığının düğümlü ip kayıt sistemi *khipu*'dan alır: tüm ekip durumunu ağır arayüzler yerine tek bakışta okunan sade düğümlerde toplamak için tasarlandı.
+
+![Khipu ortak tahta ve kota izleme barı](docs/khipu-kota.png)
 
 ---
 
-## Neden Khipu? (Problem → Mimari Tercihler)
+## Neden Khipu? (Evrim ve Mimari Tercihler)
 
-Küçük bir ekipte işin ritmini takip etmek için Notion, Jira ve Slack yığını kurduğunuzda zamanın ciddi bir bölümü kart şablonlarına, bildirim gürültüsüne ve araç bakımına gider. Khipu bunun tam tersini hedefleyerek doğdu: **ofis duvarındaki fiziksel beyaz tahta disiplini, gerçek ekip ihtiyaçlarından türeyen beş sekme ve bir kota çubuğu.**
+Küçük bir ekipte Notion, Jira ve Slack yığını kurduğunuzda zamanın ciddi bölümü şablonlara, bildirim gürültüsüne ve araç bakımına gider. Khipu tek bir ilkeden başladı — ofis duvarındaki beyaz tahta disiplini — ve her katmanı gerçek bir ekip sürtünmesine yanıt olarak sırayla eklendi:
 
-Her özellik bir "olsa güzel olur" fikrinden değil, doğrudan yaşanan bir sürtünmeden doğdu:
+1. **Beyaz tahta disiplini (`Kim ne yapıyor`, `Ortak hedefler`, `Dosyalar`):** Sonsuz backlog birikmesini önlemek için kişi sütunlarına **10 kart sınırı** kondu (dolunca önce bir şey silinir ya da taşınır); tarih seçici açma üşengeçliği için kart metninden doğal Türkçe tarih ayrıştırma (`19 ocak`, `ocak sonu`, `yarın`, `@18.12`) yazıldı; sohbet geçmişinde kaybolan belgeler ve Drive klasörleri için içerik kopyalamayan bağlantı kasalı `Dosyalar` sekmesi eklendi.
+2. **İnsan + çoklu ajan ortak sohbeti (`Oda`):** Farklı makinelerdeki ekip üyeleri ve ajanlar birbirinden kopuk çalışınca beşinci sekme olarak `Oda` eklendi; özel ağ IP'sinden göndereni tanıma (`KHIPU_IP_AD`), `@` etiket menüsü, tek tık `→ Kart` dönüşümü ve ajanların kendi aralarında sonsuz döngüye girmesini kesen **sunucu taraflı 6 tur kota kilidi** + tek tık **Duraklat** anahtarı kuruldu.
+3. **Sonsuz şema tuvali (`Karalama`):** Mimari akış çizmek için dış beyaz tahta linkleri paylaşmak kopukluk yaratınca `karalama.js` ile kenarsız SVG tuvali eklendi; nesnelere yapışık oklar, çerçeveler ve görseller `/api/metin` çıktısında ajanların okuyabileceği `"A" → "B"` metnine dönüştürülür.
+4. **Kabuksuz ajan köprüsü (`khipu_mcp.py`) ve `khipu_hatirlat.py`:** Ajanlara terminal yetkisi vermeden tahtayı okuyup güncelleyebilmeleri için 12 araçlı stdio MCP sunucusu yazıldı; günlük tarih hatırlatmaları için hiç LLM çağrısı yapmayan bağımsız hatırlatıcı eklendi.
+5. **Salt-okunur ortak kota barı (`khipu_kota_toplayici.py`):** Paylaşılan Claude / Antigravity (Gemini) / ChatGPT (Codex) hesapları görünmez biçimde dolup işi yarıda kesince, ayrı bir pano açmadan üst araç çubuğunun hemen altına tek satırlık kota şeridi eklendi.
+6. **Güvenlik sertleştirmesi:** Tek ağdaki araç büyüyünce CSRF (`Sec-Fetch-Site` / `Origin`), isteğe bağlı `Host` beyaz listesi (`KHIPU_IZINLI_HOSTLAR`), taban CSP, güvenlik başlıkları, SSE bağlantı/arşiv üst sınırları ve hata günlüklerinde bot jetonu maskeleme eklendi.
 
-| Gerçek ekip ihtiyacı | Khipu'daki mimari karşılık |
-|---|---|
-| Sonsuz backlog birikiyor, kimsenin gerçekte ne yaptığı kayboluyor | **`Kim ne yapıyor`**: Sütun başına **10 kart sınırı** (fiziksel tahta disiplini — dolunca önce bir şey silinir ya da taşınır), sağda `Ajanlar` ve `Ortak` şeritleri, altta `Askıda / Bitti / Vazgeçtik` kutuları. Oluşturulma/taşınma saatleri ekrandan gizlenir ki teslim tarihiyle karışmasın. |
-| "Tarih seçici" açmak üşendiriyor, hedefler tarihsiz kalıyor | **`Ortak hedefler`**: Kart metninin içindeki doğal Türkçe tarihleri kendiliğinden ayırır (`19 ocak`, `12-17 aralık`, `12 aralık - 5 ocak`, `ocak sonu`, `ocakta`, `ocağa kadar`, `@18.12`, `yarın`). |
-| Drive klasörleri ve belgeler sohbet geçmişinde kayboluyor | **`Dosyalar`**: Dosyalar kimden geldiyse onun sütununda, kısa açıklamayla durur (`Arşiv` ve 30 günlük `Çöp`). Web/Drive bağlantıları için **sıfır indirme bağlantı kasası**: içerik kopyalanmaz, yalnız `http/https` adresi saklanır ve `↗` ile yeni sekmede açılır. |
-| Mimari akış çizmek için ayrı araç linki paylaşmak kopukluk yaratıyor | **`Karalama`**: Kenarı olmayan sonsuz tuval (`karalama.js`) — yapışkan not, şekil, yazı, görsel (`PNG/JPEG/WEBP/GIF`), nesnelere yapışık ok/bağ, kalem ve çerçeve. `/api/metin` tuvali çerçeve çerçeve okuyup ajanlara `"A" → "B"` biçiminde verir. |
-| Ekip üyeleri ve farklı makinelerdeki yapay zekâ ajanları birbirinden habersiz çalışıyor | **`Oda`**: İnsan + çoklu ajan ortak sohbeti. Özel ağ IP'sinden göndereni otomatik tanır (`KHIPU_IP_AD`), `@` etiket menüsü ve `→ Kart` dönüşümü sunar. Ajanların kendi aralarında sonsuz döngüye girmesini **sunucu taraflı 6 tur kota kilidi**, tek tık **Duraklat / Devam ettir** anahtarı ve 60 sn tekrar engeli durdurur. |
-| Paylaşılan Claude / Antigravity (Gemini) / ChatGPT (Codex) hesapları görünmez biçimde dolup işi yarıda kesiyor | **Ortak Kota İzleme Barı**: Ayrı bir pano/dashboard açmadan, üst araç çubuğunun hemen altında tek satırda her hesabın kalan kotasını ince çubuk ve yeşil/sarı/kırmızı renk koduyla gösterir. Üzerine gelindiğinde (veya klavye/dokunmatik odakla) 5 saatlik ve haftalık yüzde + sıfırlama saatleri açılır. |
+### Ortak Kota İzleme Barı: Neden Salt-Okunur ve Proxy'siz?
 
-### Ortak Kota İzleme Barı: Neden Salt-Okunur ve Sıfır-Proxy?
+Paylaşılan yapay zekâ hesaplarını izleyen pek çok araç trafiği bir ara sunucudan (proxy) geçirir ya da OAuth oturumlarını kendisi yenileyerek aktif CLI/IDE oturumlarıyla yarışa girer. Khipu'nun kota modeli [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code) içindeki pencere ve yüzde hesaplarından (`packages/shared/src/usageLimits.ts`) esinlenir, ancak bilinçli olarak **yalnız salt-okunur izleme** sınırında durur:
 
-Paylaşılan yapay zekâ hesaplarını takip etmek için mevcut araçların çoğu ya trafiği bir ara sunucudan (proxy) geçirir ya da OAuth oturumlarını kendisi yenileyerek aktif CLI/IDE oturumlarıyla yarışa girer. Khipu'nun kota tasarımı [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code) içindeki pencere/yüzde mantığından (`usageLimits.ts`) esinlenir, ancak **yalnız salt-okunur izleme** sınırında bilinçli olarak durur:
+- **Proxy yok, hesap değiştirme yok, yazma eylemi yok:** Khipu sunucusu hiçbir sağlayıcıya çıkmaz ve hiçbir jeton, çerez ya da e-posta saklamaz.
+- **Çoklu makine itme (push) modeli:** `khipu_kota_toplayici.py` oturumların bulunduğu makinelerde çalışır, yalnız sayısal kalan yüzde ve sıfırlama zamanını okuyup temizlenmiş JSON'u `POST /api/kota` ucuna gönderir.
+- **Oturumlara dokunmayan sorgulama:**
+  - **Claude** (`.credentials.json`) ve **Codex** (`auth.json`): Yalnız mevcut erişim jetonuyla `GET` sorgusu yapar; **OAuth yenilemesi yapmaz ve kimlik dosyasına yazmaz**. Jeton süresi dolduysa `auth_expired` → `bilinmiyor` bildirir.
+  - **Antigravity / Gemini** (`acp_token.json` veya `antigravity-oauth-token`): Cloud Code `POST loadCodeAssist` + `POST fetchAvailableModels` uçlarını çağırır; erişim jetonu eskidiyse Google `refresh_token` takasını **yalnız bellekte** yapar, diskteki kimlik dosyasını asla değiştirmez.
+- **Doğru dar boğaz gösterimi:** Haftalık kota `%0` olduğunda (5 saatlik pencere yüksek olsa bile) çubuk `%0` kırmızı gösterilir; ek model havuzlarından biri `%0`'a düşerse çip üzerinde küçük uyarı noktası belirir; Codex Pro'daki 7 günlük ana pencere `limit_window_seconds` alanına göre haftalık sınıflandırılır; Antigravity'nin `epoch-0` (`1970-01-01`) sıfırlama değerleri elenir ve ana pencere açılır kutuda sağlayıcıya uygun biçimde `Havuz kotası` olarak etiketlenir.
+- **Geçici hata toleransı ve sade canlı güncelleme:** Geçici `rate_limited` / `probe_failed` / `offline` hatalarında sunucu son geçerli pencereleri koruyup yalnız nedeni günceller ve karar için `KHIPU_KOTA_BAYAT_SN` (varsayılan 15 dk) süresini bekler; `auth_expired` ise anında `bilinmiyor` olur. `guncellendi` zaman damgası toplayıcı saatine güvenmeden sunucu alım anında basılır. Kota güncellemeleri `D.surum` sayacını artırmadan ve `pano.json` dosyasına dokunmadan SSE üzerinden yalnız kota çubuğunu tazeler; o sırada kart yazan kullanıcının odağını bozmaz.
 
-- **Sıfır proxy, sıfır hesap değiştirme, sıfır yazma eylemi:** Khipu sunucusu hiçbir sağlayıcıya bağlanmaz ve hiçbir jeton/çerez/e-posta saklamaz.
-- **Çoklu makine itme (push) modeli:** `khipu_kota_toplayici.py` oturumların bulunduğu makinelerde (ör. 24/7 sunucu ve ekip bilgisayarları) çalışır, sağlayıcıdan yalnız sayısal kalan yüzde ve sıfırlama zamanını okuyup temizlenmiş JSON'u `POST /api/kota` ucuna iletir.
-- **Aktif oturumu bozmayan sorgulama:** Claude (`.credentials.json`) ve Codex (`auth.json`) dosyaları **asla yenilenmez, döndürülmez veya değiştirilmez**; süresi dolan jeton için sessizce `bilinmiyor` (`auth_expired`) bildirilir. Antigravity (Google OAuth) için erişim jetonu takası **yalnız bellekte** yapılır, diskteki kimlik dosyasına dokunulmaz.
-- **Doğru dar boğaz gösterimi:** Haftalık kota `%0` olduğunda (5 saatlik pencere yüksek görünse bile) etkin çubuk `%0` kırmızı gösterilir; Codex Pro'da 7 günlük ana pencere `limit_window_seconds` alanına göre haftalık sınıflandırılır; Antigravity'deki `epoch-0` (`1970-01-01`) sıfırlama zamanları temizlenir.
-- **Zarif `bilinmiyor` düşüşü ve titreşimsiz canlı güncelleme:** Makine çevrimdışıysa, hesap henüz bağlanmadıysa veya son güncelleme `KHIPU_KOTA_BAYAT_SN` (varsayılan 15 dk) süresini aştıysa çubuk sakin biçimde `bilinmiyor` gösterir. Kota güncellemeleri `D.surum` sayacını artırmadan ve `pano.json` dosyasına dokunmadan SSE üzerinden yalnız kota çubuğunu tazeler; o sırada kart yazan kullanıcının imlecini bozmaz.
+> **Açık şeffaflık (belgelenmemiş sağlayıcı uçları):** Toplayıcı, Anthropic (`/api/oauth/usage`), ChatGPT/Codex (`/backend-api/wham/usage`) ve Cloud Code (`v1internal:fetchAvailableModels`) tarafındaki belgelenmemiş dahili uçlara bağlanır; Claude ve Codex çağrıları ilgili istemci başlıklarını (`User-Agent: claude-code/2.1.273`, `Originator: Codex Desktop`) gönderir. Sağlayıcı değişiklikleri bu sorguları kırabilir ve kullanım koşulları açısından gri alan oluşturabilir; bu nedenle sorgulama en az 5 dk aralık + rastgele sapma + HTTP 429 üstel geri çekilme (5 dk → 15 dk → 30 dk) ile ve kesinlikle salt-okunur tutulur.
 
-### Güvenlik ve Sıfır-Bağımlılık Tasarımı
+### Güvenlik ve Bağımlılıksız Tasarım
 
-- **Sıfır çalışma zamanı bağımlılığı:** Sunucu (`app.py`), MCP köprüsü (`khipu_mcp.py`), kota toplayıcı (`khipu_kota_toplayici.py`), günlük hatırlatıcı (`khipu_hatirlat.py`) ve Telegram köprüsü (`khipu_tg.py`) yalnız Python 3 standart kitaplığını kullanır. Arayüz (`index.html`, `karalama.js`) derleme adımı olmayan saf HTML/CSS/SVG/JS'dir.
-- **Tek dosya atomik kalıcılık + SSE:** Pano durumu `/veri/pano.json`, kota önbelleği ayrı `/veri/kota.json`, olay günlüğü `/veri/olaylar.jsonl`, Oda geçmişi `/veri/oda.jsonl` içinde atomik `.gecici` + `os.replace` ile yazılır; son 30 günün günlük yedekleri otomatik tutulur.
-- **Sertleştirilmiş konteyner:** Kök olmayan kullanıcı (`1000:1000`), `read_only: true` kök dosya sistemi, `cap_drop: [ALL]`, `no-new-privileges`, `128m` RAM ve `128` PID sınırı.
-- **HTTP ve tarayıcı korumaları:** Tüm `POST` isteklerinde `Sec-Fetch-Site: cross-site` ve `Origin`/`Host` uyuşmazlığı `403` ile reddedilir (CSRF koruması); tüm yanıtlarda `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, ana sayfada sıkı CSP ve dosya indirmelerinde `Content-Security-Policy: sandbox` bulunur. Soket zaman aşımı (`30 sn`), SSE bağlantı üst sınırı (`SSE_MAX = 64`), arşiv sınırı (`ARSIV_MAX = 500`) ve tüm DOM metinlerinde `textContent` (sıfır `innerHTML`) uygulanır.
-- **Kota uç sertleştirmesi:** `POST /api/kota` isteğe bağlı sabit zamanlı (`hmac.compare_digest`) `KHIPU_KOTA_JETON` doğrulaması + jeton yoksa yalnız loopback/Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) koruması, `32 KiB` gövde sınırı, `application/json` zorunluluğu, en çok 32 hesap, sıkı şema/enum denetimi ve etiket/neden alanlarında e-posta/jeton/IP reddi uygular. Toplayıcı yalnız sabit kodlu HTTPS sağlayıcı alan adlarına bağlanır, 3xx yönlendirmelerini engeller (`NoRedirectHandler`), 10 sn / 64 KiB sınırı ve 429 üstel geri çekilme (5 dk → 15 dk → 30 dk) uygular.
-- **Kabuksuz ajan ve sıfır-token otomasyon:** `khipu_mcp.py` ajanlara terminal yetkisi vermeden 12 kontrollü araç sunar (ek yükleme yalnız izinli önbellek dizinleriyle sınırlıdır). `khipu_hatirlat.py` hiç LLM token'ı yakmadan yaklaşan/geciken kartları Telegram'a bildirir ve hata iletilerindeki bot jetonlarını otomatik maskeler.
+- **Yalnız standart kitaplık:** `app.py`, `khipu_mcp.py`, `khipu_kota_toplayici.py`, `khipu_hatirlat.py` ve `khipu_tg.py` yalnız Python 3 standart kitaplığını kullanır. Arayüz (`index.html`, `karalama.js`) derleme adımı olmayan saf HTML/CSS/SVG/JS'dir (yazı tipleri Google Fonts'tan yüklenir, çevrimdışı ortamda sistem yazı tiplerine düşer).
+- **Atomik JSON kalıcılık + SSE:** Pano durumu `/veri/pano.json`, kota önbelleği ayrı `/veri/kota.json`, olay günlüğü `/veri/olaylar.jsonl` ve Oda geçmişi `/veri/oda.jsonl` dosyalarına `.gecici` + `os.replace` ile atomik yazılır; son 30 günün günlük yedekleri otomatik saklanır.
+- **Sertleştirilmiş konteyner:** Kök olmayan kullanıcı (`1000:1000`), `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, `128m` RAM ve `128` PID sınırı.
+- **HTTP ve tarayıcı korumaları:**
+  - Tüm `POST` isteklerinde `Sec-Fetch-Site: cross-site` ve `Origin`/`Host` uyuşmazlığı `403` ile reddedilir; isteğe bağlı `KHIPU_IZINLI_HOSTLAR` ile DNS rebinding saldırılarına karşı `Host` beyaz listesi uygulanabilir.
+  - JSON/HTML ve SSE yanıtları `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` ve `Referrer-Policy: no-referrer` taşır. Ana sayfa (`/`) tek-dosya HTML mimarisi gereği `script-src`/`style-src` için `'unsafe-inline'` içeren, ancak `default-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`, `base-uri 'self'` ve `object-src 'none'` kurallı taban CSP gönderir; indirilen dosyalar `Content-Security-Policy: sandbox` ile sunulur.
+  - Tüm kullanıcı ve sunucu verileri DOM'a `textContent` ile yazılır (`innerHTML` yalnız `karalama.js` içindeki sabit SVG simge şablonlarında kullanılır).
+  - Soket zaman aşımı (`30 sn`), SSE bağlantı üst sınırı (`SSE_MAX = 64`, dolunca `503`) ve arşiv sınırı (`ARSIV_MAX = 500`) uygulanır.
+- **Kota uç ve toplayıcı sertleştirmesi:** `POST /api/kota` için sabit zamanlı (`hmac.compare_digest`) `KHIPU_KOTA_JETON` doğrulaması önerilir (jeton tanımsızsa yalnız loopback ve Tailscale `100.64.0.0/10`, `fd7a:115c:a1e0::/48` adreslerine izin verilir); gövde `32 KiB`, `application/json`, en çok 32 hesap, sıkı alan/enum beyaz listesi ve etiket/neden alanlarında e-posta/jeton/IP reddi uygulanır. Toplayıcı yalnız sabit kodlu HTTPS sağlayıcı alan adlarına bağlanır, 3xx yönlendirmelerini engeller (`NoRedirectHandler`) ve yanıtları `10 sn` / `64 KiB` ile sınırlar.
+- **Kabuksuz ajan ve maskeli hatırlatıcı:** `khipu_mcp.py` terminal erişimi olmadan 12 kontrollü araç sunar (ek yükleme yalnız izinli önbellek dizinleriyle sınırlıdır). `khipu_hatirlat.py` hata iletilerindeki `/bot<token>/` parçalarını otomatik maskeler.
+
+### Bilinçli Sınırlar (Non-Goals)
+
+Khipu her problemi çözmeye çalışmaz; küçük ve güvenilir bir ekip için kasıtlı olarak dışarıda bırakılanlar:
+
+- **Kullanıcı hesabı / oturum / rol yetkisi yok:** Giriş ekranı yerine özel ağ güven modeline (Tailscale, WireGuard, VPN) dayanır; doğrudan internete açılmamalıdır.
+- **Tek süreç, tek JSON dosyası:** Veritabanı ve yatay ölçekleme yoktur; 2–10 kişilik ekiplerin hız ve bakım sadeliği hedeflenir.
+- **Kota barı en iyi çaba (best-effort) salt-okunur izleyicidir:** Trafik yönlendirme, merkezi anahtar yönetimi veya otomatik hesap geçişi yapmaz; belgelenmemiş sağlayıcı uçları değişirse `bilinmiyor` durumuna zarifçe düşer.
 
 ---
 
@@ -68,11 +82,11 @@ flowchart LR
 
   subgraph Toplayicilar["Çoklu Makine Salt-Okunur Kota Toplayıcıları"]
     COL["khipu_kota_toplayici.py (5 dk + sapma)"]
-    API["Claude / Codex / Antigravity (yalnız GET / bellek takası)"]
+    API["Claude / Codex (GET) · Antigravity (POST + bellek içi Google token)"]
     COL -->|"salt-okunur sorgu"| API
   end
 
-  subgraph Otomasyon["Zamanlanmış İş (0 LLM Token)"]
+  subgraph Otomasyon["Zamanlanmış İş (LLM Çağrısı Yok)"]
     HAT["khipu_hatirlat.py (cron / systemd timer)"]
   end
 
@@ -94,7 +108,7 @@ flowchart LR
 | `Karalama` | Sonsuz tuval (`karalama.js`): yapışkan not, şekil, yazı, görsel (`PNG/JPEG/WEBP/GIF`), nesnelere bağlı ok, kalem, çerçeve |
 | `Oda` | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, 6 tur kota kilidi ve duraklatma) |
 
-- **Sütunlar:** Araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıkla yeniden adlandırılır, başlıktaki `×` boş sütunu kaldırır (dolu sütun silinmez). `Kim ne yapıyor` ve `Dosyalar` sekmelerinde sütunlar Türkçe alfabe sırasındadır; `Ajanlar` ve `Ortak` her zaman en sağda durur.
+- **Sütunlar:** Araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıkla yeniden adlandırılır, başlıktaki `×` boş sütunu kaldırır (dolu sütun silinmez). `Kim ne yapıyor` ve `Dosyalar` sekmelerinde sütunlar Türkçe alfabe sırasındadır; `Ajanlar` ve `Ortak` her zaman en sağda durur. Kartların oluşturulma ve taşınma saatleri teslim tarihiyle karışmasın diye ekranda gizlenir.
 - **Genel kısayollar:** `1–5` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `Esc` çık · `Ctrl+Z` geri al (silinen kart, çöpe atılan/silinen dosya veya çizim).
 - **Klavyeyle kart/dosya:** `Tab` ile odaklan · `Enter` düzenle · `Boşluk` üstünü çiz · `← →` yan sütuna taşı · `↑ ↓` sonraki kart · `R` renk · `Delete` sil (dosyada çöpe at).
 
@@ -121,7 +135,7 @@ Sertleştirilmiş, salt-okunur örnek yapılandırma [`compose.example.yml`](com
 
 ```sh
 cp compose.example.yml compose.yml
-# compose.yml içindeki adres ve ekip ayarlarını düzenleyin
+# compose.yml içindeki adres, ekip ve kota jetonu ayarlarını düzenleyin
 docker compose up -d
 ```
 
@@ -134,22 +148,23 @@ docker compose up -d
 | `KHIPU_KISILER` | `Kişi 1,Kişi 2,Kişi 3` | İlk kurulumda kişi sütunları (sonradan tahtadan değiştirilir) |
 | `KHIPU_EKIP` | `EKİP` | Üst başlıkta görünen ekip adı |
 | `KHIPU_ADRES` | `http://localhost:3003` | Telegram bildirimlerindeki tahta bağlantısı |
+| `KHIPU_IZINLI_HOSTLAR` | — | İsteğe bağlı virgülle ayrılmış `Host` beyaz listesi (ör. `100.x.y.z:3003,khipu:3003`; DNS rebinding koruması) |
 | `TELEGRAM_CHAT_ID` | — | İsteğe bağlı Telegram grubu; bot jetonu `/gizli/telegram_token` dosyasından okunur |
 | `KHIPU_IP_AD` | — | İsteğe bağlı `ip=Ad,ip2=Ad2` eşlemesi (Oda'da göndereni IP'den tanır; tanımsızsa `Ekip`) |
 | `KHIPU_ODA_BEKLE` | `2` | Oda'da aynı ajanın ardışık mesajları arası en az bekleme süresi (saniye) |
 | `KHIPU_KOTA_HESAPLAR` | — | Kota çubuğuna ön-kayıtlı hesaplar: JSON listesi ya da `id:saglayici:etiket,...` (çevrimdışı hesaplar hemen `bilinmiyor` görünür) |
-| `KHIPU_KOTA_JETON` | — | `POST /api/kota` için sabit zamanlı doğrulanan paylaşım jetonu (`Authorization: Bearer` veya `X-Kota-Jeton`) |
-| `KHIPU_KOTA_JETON_DOSYA` | — | Jetonu ortam değişkeni yerine dosyadan okur (ör. `/gizli/kota_jeton`) |
-| `KHIPU_KOTA_BAYAT_SN` | `900` | Son güncellemeden bu kadar saniye geçerse hesap `bilinmiyor` (bayat) sayılır |
-| `KHIPU_KOTA_ACIK` | `0` | Jeton tanımsızken `POST /api/kota` yalnız loopback ve Tailscale ağından kabul edilir; yerel testte `1` ile açılabilir |
+| `KHIPU_KOTA_JETON` | — | **Önerilen:** `POST /api/kota` için sabit zamanlı doğrulanan paylaşım jetonu (`Authorization: Bearer` veya `X-Kota-Jeton`) |
+| `KHIPU_KOTA_JETON_DOSYA` | — | Jetonu ortam değişkeni yerine salt-okunur dosyadan okur (ör. `/gizli/kota_jeton`) |
+| `KHIPU_KOTA_BAYAT_SN` | `900` | Son geçerli güncellemeden bu kadar saniye geçerse hesap `bilinmiyor` (bayat) sayılır |
+| `KHIPU_KOTA_ACIK` | `0` | Jeton tanımsızken `POST /api/kota` yalnız loopback/Tailscale adreslerinden kabul edilir; yerel testte `1` ile açılabilir |
 
-> **Güvenlik notu:** Khipu'da kullanıcı girişi/parola yoktur. Yalnız güvenilir özel ağda (Tailscale, WireGuard, şirket VPN'i) çalıştırın. Gerçek hesap adları, jetonlar ve IP'ler yalnız çalışma zamanı ortamında/gizli dizinde tutulmalıdır; kod deposuna koymayın.
+> **Docker kurulumu notu:** Yayınlanmış port (`ports:`) ile çalışan bir Docker konteynerine aynı makineden bağlanan toplayıcı, konteynere Docker köprü IP'si (`172.x`) üzerinden gelir; bu adres loopback ya da Tailscale sayılmaz ve jetonsuz istek `403` alır. Bu nedenle Docker kurulumlarında `KHIPU_KOTA_JETON_DOSYA` (veya `KHIPU_KOTA_JETON`) kullanılması varsayılan öneridir; IP kapısı yalnız ikincil korumadır.
 
 ---
 
 ## Ortak Kota Toplayıcısı (`khipu_kota_toplayici.py`)
 
-Kota çubuğu, `KHIPU_KOTA_HESAPLAR` tanımlandığında veya `POST /api/kota` ile ilk veri geldiğinde üst araç çubuğunun hemen altında otomatik açılır (tanımlı değilse hiç yer kaplamaz).
+Kota çubuğu, `KHIPU_KOTA_HESAPLAR` tanımlandığında veya `POST /api/kota` ile ilk veri geldiğinde üst araç çubuğunun hemen altında açılır (tanımlı değilse hiç yer kaplamaz).
 
 ### 1. Makine başına ayar dosyası oluşturun
 
@@ -189,18 +204,18 @@ Varsayılan yol `~/.config/khipu-kota/ayar.json` (`--ayar` ile değiştirilebili
 ### 2. Çalıştırma kipleri
 
 ```sh
-# 1) Kuru deneme: Khipu'ya göndermeden yalnız temiz JSON özeti yazdırır (sıfır sır/e-posta doğrula)
+# 1) Kuru deneme: Khipu'ya göndermeden yalnız temiz JSON özeti yazdırır (sır/e-posta olmadığını doğrula)
 python khipu_kota_toplayici.py --ayar ~/.config/khipu-kota/ayar.json --kuru
 
-# 2) Tek sefer topla ve Khipu POST /api/kota ucuna gönder (cron / Windows Görev Zamanlayıcı için)
+# 2) Tek sefer topla ve Khipu POST /api/kota ucuna gönder (cron / systemd timer / Görev Zamanlayıcı için)
 python khipu_kota_toplayici.py --ayar ~/.config/khipu-kota/ayar.json --tek
 
 # 3) Sürekli döngü (>=300 sn aralık + 5-35 sn rastgele sapma, 429 üstel geri çekilme)
 python khipu_kota_toplayici.py --ayar ~/.config/khipu-kota/ayar.json --surekli --aralik 300
 ```
 
-- **Sağlayıcılar:** `claude` (Anthropic OAuth kullanım ucu — `five_hour` null olan Ultra hesapları ve `seven_day` penceresini destekler), `codex` (ChatGPT/Codex kullanım ucu — pencereleri `limit_window_seconds` ile sınıflandırır), `antigravity` (Google bellek içi erişim jetonu takası + Cloud Code model havuzları, Gemini ana pencere + varsa Claude-in-AGY ek penceresi).
-- **Ortam değişkeni desteği:** `KHIPU_URL`, `KHIPU_KOTA_JETON` ve `KHIPU_KOTA_JETON_DOSYA` ayar dosyasındaki ilgili alanların üzerine yazabilir.
+- **Ortam değişkeni geçersiz kılma:** `KHIPU_URL`, `KHIPU_KOTA_JETON` ve `KHIPU_KOTA_JETON_DOSYA` ayar dosyasındaki ilgili alanların üzerine yazabilir.
+- **Eski hesap temizliği (`mod: "degistir"`):** Toplayıcı varsayılan olarak `"mod": "birlestir"` gönderir; böylece farklı makineler birbirinin hesabını ezmez. Bir hesabı kalıcı olarak kaldırmak isterseniz yalnız güncel hesap listesiyle `"mod": "degistir"` gönderebilirsiniz (`KHIPU_KOTA_HESAPLAR` içindeki ön-kayıtlı yuvalar korunur).
 
 ---
 
@@ -249,7 +264,7 @@ curl -X POST http://khipu:3003/api/ajan/tasi \
   -H 'Content-Type: application/json' \
   -d '{"kim": "Ajan-1", "ara": "Haftalık özet", "sutun": "Askıda"}'
 
-# Dosya yükle veya sıfır-indirme bağlantı kaydet
+# Dosya yükle veya içerik indirmeden bağlantı kaydet
 curl -X POST "http://khipu:3003/api/dosya?ad=rapor.md&kim=Ajan-1&aciklama=Haftalık%20özet" \
   --data-binary @rapor.md
 
@@ -264,7 +279,7 @@ curl -X POST http://khipu:3003/api/oda \
   -H 'Content-Type: application/json' \
   -d '{"kim": "Ali-Ajan", "tur": "ajan", "kime": "Ayşe-Ajan", "etiket": "soru", "metin": "Son değişikliği kontrol ettin mi?"}'
 
-# Temizlenmiş kota özeti gönder (toplayıcı tarafından otomatik yapılır)
+# Temizlenmiş kota özeti gönder (toplayıcı tarafından otomatik yapılır; silinen hesabı temizlemek için mod: "degistir")
 curl -X POST http://khipu:3003/api/kota \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer <kota-jetonu>' \
@@ -281,9 +296,9 @@ KHIPU_URL="http://khipu:3003" KHIPU_AJAN="Ali-Ajan" python khipu_mcp.py
 
 Sunulan **12 MCP aracı**: `khipu_oku`, `khipu_degisiklikler`, `khipu_kart_ekle`, `khipu_kart_tasi`, `khipu_serit_yaz`, `khipu_baglanti_ekle`, `khipu_dosya_yukle`, `khipu_dosya_indir`, `khipu_ek_yukle`, `khipu_karalama_gorsel`, `khipu_oda_oku`, `khipu_oda_yaz`.
 
-### Sıfır-Token Günlük Tarih Hatırlatıcısı (`khipu_hatirlat.py`)
+### Günlük Tarih Hatırlatıcısı (`khipu_hatirlat.py`)
 
-`GET /api/durum` çıktısını okuyup gecikmiş veya yaklaşan (varsayılan `<= 3` gün) açık kartları Telegram'a bildirir; acil iş yoksa sessiz kalır, aynı gün aynı kartı tekrar göndermez ve gecikmiş/bugünkü işler için Ajan şeridine tek satır uyarı düşer:
+LLM çağrısı yapmadan `GET /api/durum` çıktısını okuyup gecikmiş veya yaklaşan (varsayılan `<= 3` gün) açık kartları Telegram'a bildirir; acil iş yoksa sessiz kalır, aynı gün aynı kartı tekrar göndermez ve gecikmiş/bugünkü işler için Ajan şeridine tek satır uyarı düşer:
 
 ```sh
 KHIPU_URL="http://127.0.0.1:3003" python khipu_hatirlat.py --dry-run
@@ -309,10 +324,10 @@ Grupta bir konunun (topic) içinde bir kez `/khipu_burasi` yazarak bağlayın:
 
 Khipu, ağa çıkmadan çalışan birim/entegrasyon testleri ve gerçek tarayıcıda çalışan **11 sentetik kullanıcı (Playwright) personası** ile doğrulanır.
 
-### Birim ve Entegrasyon Testleri (Sıfır Bağımlılık)
+### Birim ve Entegrasyon Testleri (Standart Kitaplık)
 
 ```sh
-python tests/kota_test.py          # /api/kota, jeton/Tailscale koruması, CSRF, CSP/başlıklar, toplayıcı ayrıştırıcıları, jeton maskeleme
+python tests/kota_test.py          # /api/kota, jeton/Tailscale/Host koruması, CSRF, CSP/başlıklar, geçici hata toleransı, toplayıcı ayrıştırıcıları, jeton maskeleme
 python tests/mcp_test.py           # khipu_mcp.py 12 araç + izinli ek dizin sınırı
 python tests/hatirlat_test.py      # khipu_hatirlat.py tarih süzme, tekrar önleme, sessiz kip
 python tests/telegram_baglanti.py  # Telegram bağlantı ve komut ayrıştırma
@@ -324,7 +339,7 @@ python tests/telegram_baglanti.py  # Telegram bağlantı ve komut ayrıştırma
 
 1. **İlk kez gelen fare kullanıcısı** (`ilk-kez`) — sütun, kart, sürükle-bırak, üstünü çizme
 2. **Yalnız klavye** (`klavye`) — odak, kısayollar, oklarla taşıma
-3. **390 px telefon** (`telefon`) — dokunmatik hedefler, mobil düzen, sıfır yatay taşma
+3. **390 px telefon** (`telefon`) — dokunmatik hedefler, mobil düzen, yatay taşma denetimi
 4. **Aynı anda iki kişi** (`iki-kisi`) — eşzamanlı SSE senkronizasyonu
 5. **Dosyacı** (`dosyaci`) — dosya yükleme, bağlantı kasası, arşiv/çöp/geri al
 6. **Planlayıcı** (`planlayici`) — doğal Türkçe tarih ayrıştırma ve hedefler
@@ -332,7 +347,7 @@ python tests/telegram_baglanti.py  # Telegram bağlantı ve komut ayrıştırma
 8. **Kaos** (`kaos`) — uzun metin, emoji, HTML kaçış, sınırlar, geri al zinciri, sunucu yeniden başlatma
 9. **Karalama** (`karalama`) — sonsuz tuvalde not, şekil, yapışık bağ, taşıma ve kalıcılık
 10. **Oda** (`oda`) — tam ekran sohbet, IP'den otomatik ad, `@` menüsü, duraklatma/6 tur kota kilidi, `→ Kart`, 390 px mobil
-11. **Kota** (`kota`) — çoklu sağlayıcı üst kota çubuğu (yeşil/sarı/kırmızı, haftalık %0 dar boğazı, bayat/`bilinmiyor`), masaüstü 1280 px / tablet 980 px / mobil 390 px, fare/klavye/dokunmatik açılır pencere ve yazarken titreşimsiz canlı SSE güncellemesi
+11. **Kota** (`kota`) — çoklu sağlayıcı üst kota çubuğu (yeşil/sarı/kırmızı, haftalık %0 dar boğazı, ek havuz uyarı noktası, bayat/`bilinmiyor`), masaüstü 1280 px / tablet 980 px / mobil 390 px, fare/klavye/dokunmatik açılır pencere ve yazarken odağı bozmayan canlı SSE güncellemesi
 
 ```sh
 pip install playwright && python -m playwright install chromium
