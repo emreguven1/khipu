@@ -16,7 +16,7 @@ Küçük bir ekipte Notion, Jira ve Slack yığını kurduğunuzda zamanın cidd
 2. **İnsan + çoklu ajan ortak sohbeti (`Oda`):** Farklı makinelerdeki ekip üyeleri ve ajanlar birbirinden kopuk çalışınca beşinci sekme olarak `Oda` eklendi; özel ağ IP'sinden göndereni tanıma (`KHIPU_IP_AD`), `@` etiket menüsü, tek tık `→ Kart` dönüşümü ve ajanların kendi aralarında sonsuz döngüye girmesini kesen **sunucu taraflı 6 tur kota kilidi** + tek tık **Duraklat** anahtarı kuruldu.
 3. **Sonsuz şema tuvali (`Karalama`):** Mimari akış çizmek için dış beyaz tahta linkleri paylaşmak kopukluk yaratınca `karalama.js` ile kenarsız SVG tuvali eklendi; nesnelere yapışık oklar, çerçeveler ve görseller `/api/metin` çıktısında ajanların okuyabileceği `"A" → "B"` metnine dönüştürülür.
 4. **Kabuksuz ajan köprüsü (`khipu_mcp.py`) ve `khipu_hatirlat.py`:** Ajanlara terminal yetkisi vermeden tahtayı okuyup güncelleyebilmeleri için 12 araçlı stdio MCP sunucusu yazıldı; günlük tarih hatırlatmaları için hiç LLM çağrısı yapmayan bağımsız hatırlatıcı eklendi.
-5. **Salt-okunur ortak kota barı (`khipu_kota_toplayici.py`):** Paylaşılan Claude / Antigravity (Gemini) / ChatGPT (Codex) hesapları görünmez biçimde dolup işi yarıda kesince, ayrı bir pano açmadan üst araç çubuğunun hemen altına tek satırlık kota şeridi eklendi.
+5. **Salt-okunur ortak kota özeti (`khipu_kota_toplayici.py`):** Paylaşılan Claude / Antigravity (Gemini) / ChatGPT (Codex) hesapları görünmez biçimde dolup işi yarıda kesince, ayrı bir pano ya da fazladan üst satır açmadan araç çubuğunun soluna tek satırlık kota kapsülü ve çoklu hesap detay paneli eklendi.
 6. **Güvenlik sertleştirmesi:** Tek ağdaki araç büyüyünce CSRF (`Sec-Fetch-Site` / `Origin`), isteğe bağlı `Host` beyaz listesi (`KHIPU_IZINLI_HOSTLAR`), taban CSP, güvenlik başlıkları, SSE bağlantı/arşiv üst sınırları ve hata günlüklerinde bot jetonu maskeleme eklendi.
 
 ### Ortak Kota İzleme Barı: Neden Salt-Okunur ve Proxy'siz?
@@ -164,7 +164,7 @@ docker compose up -d
 
 ## Ortak Kota Toplayıcısı (`khipu_kota_toplayici.py`)
 
-Kota çubuğu, `KHIPU_KOTA_HESAPLAR` tanımlandığında veya `POST /api/kota` ile ilk veri geldiğinde üst araç çubuğunun hemen altında açılır (tanımlı değilse hiç yer kaplamaz).
+Kota kapsülü, `KHIPU_KOTA_HESAPLAR` tanımlandığında veya `POST /api/kota` ile ilk veri geldiğinde araç çubuğunun solunda açılır (tanımlı değilse hiç yer kaplamaz); üzerine gelindiğinde ya da tıklandığında tüm hesapları sağlayıcıya göre gruplayan detay panelini gösterir.
 
 ### 1. Makine başına ayar dosyası oluşturun
 

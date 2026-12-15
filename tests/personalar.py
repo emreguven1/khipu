@@ -146,7 +146,7 @@ DUZEN_JS = r"""
     return x2 > x1 + 1 && y2 > y1 + 1 ? {x1, y1, x2, y2} : null;
   };
   // 1) tıklanabilir şeyin üstünü başka bir şey kapatıyor mu
-  for (const e of document.querySelectorAll("header button, .arac-bar button, #kota-bar button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
+  for (const e of document.querySelectorAll("header button, .arac-bar button, #kota-pop button, #tahta button, #tahta a, #tahta input, #oda-ekran button, aside button")) {
     if (!gorunur(e)) continue;
     const g = gorunen(e); if (!g) continue;
     const x = (g.x1 + g.x2) / 2, y = (g.y1 + g.y2) / 2;
@@ -176,7 +176,7 @@ DUZEN_JS = r"""
     const h = parseFloat(getComputedStyle(e).fontSize) * (e.getBoundingClientRect().height / e.offsetHeight || 1);
     if (h < 9) sonuc.kucukYazi.push(ad(e).slice(0, 30) + " " + h.toFixed(1) + "px");
   }
-  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button, #kota-bar button")) {
+  for (const e of document.querySelectorAll("#tahta button, #oda-ekran button, header button, .arac-bar button, #kota-pop button")) {
     if (!gorunur(e) || !gorunen(e)) continue;
     const r = e.getBoundingClientRect();
     if (Math.min(r.width, r.height) < 19.5) sonuc.kucukHedef.push(ad(e).slice(0, 24) + ` ${r.width.toFixed(0)}x${r.height.toFixed(0)}`);
@@ -473,18 +473,18 @@ class IlkKez(Persona):
         cizim = lambda: self.sunucu.durum()["tahtalar"]["gorev"]["cizimler"]
         tb = s.locator("#tahta").bounding_box()
         for arac in ("Kalem", "Ok"):
-            s.locator("#araclar .arac", has_text=arac).click()
-            self.kontrol(s.locator("#araclar .arac.on", has_text=arac).count() == 1, f"{arac} düğmesi seçilmedi")
+            s.locator(f"#araclar .arac[title^='{arac}']").click()
+            self.kontrol(s.locator(f"#araclar .arac.on[title^='{arac}']").count() == 1, f"{arac} düğmesi seçilmedi")
             s.mouse.move(tb["x"] + 300, tb["y"] + 150)
             s.mouse.down()
             s.mouse.move(tb["x"] + 500, tb["y"] + 210, steps=8)
             s.mouse.up()
-        s.locator("#araclar .arac", has_text="Yazı").click()
+        s.locator("#araclar .arac[title^='Yazı']").click()
         s.mouse.click(tb["x"] + 600, tb["y"] + 300)
         s.keyboard.type("not")
         s.keyboard.press("Enter")
         self.kontrol(self.bekle(lambda: len(cizim()) == 3), "kartlı sekmede kalem, ok ve yazı kaydolmadı")
-        s.locator("#araclar .arac", has_text="Silgi").click()
+        s.locator("#araclar .arac[title^='Silgi']").click()
         s.mouse.move(tb["x"] + 400, tb["y"] + 120)   # kalem çizgisinin üstünden geç
         s.mouse.down()
         s.mouse.move(tb["x"] + 400, tb["y"] + 240, steps=12)
@@ -493,7 +493,7 @@ class IlkKez(Persona):
         self.foto(s, "04-cizim")
 
         # karalama: kendi araç çubuğu olan sonsuz tuval; eski araçlar orada gizli
-        s.locator("#araclar .arac", has_text="Kart").click()
+        s.locator("#araclar .arac[title^='Kart']").click()
         s.keyboard.press("4")
         self.kontrol(s.locator("#sekmeler .sekme.on", has_text="Karalama").count() == 1, "Esc + 4 Karalama'yı açmadı")
         self.kontrol(s.locator("#tuval.on").count() == 1, "Karalama'da tuval açılmadı")
@@ -509,7 +509,7 @@ class IlkKez(Persona):
         self.foto(s, "05-karalama")
         s.keyboard.press("1")
         self.kontrol(s.locator("#cizim-araclari").is_visible(), "Karalama'dan dönünce eski çizim araçları görünmüyor")
-        self.kontrol(s.locator("#araclar .arac.on", has_text="Kart").count() == 1, "Karalama'ya gidip gelince seçili araç değişti")
+        self.kontrol(s.locator("#araclar .arac.on[title^='Kart']").count() == 1, "Karalama'ya gidip gelince seçili araç değişti")
         s.keyboard.press("1")
         self.duzen(s, "son hal")
         self.foto(s, "06-son")
@@ -592,7 +592,7 @@ class Klavye(Persona):
         self.kontrol(self.bekle(lambda: k() is not None), "Ctrl+Z kartı geri getirmedi")
 
         # kartlı sekmede eski çizim araçları: K L O Y S
-        eski = lambda: s.locator("#araclar .arac.on").text_content()
+        eski = lambda: s.locator("#araclar .arac.on").get_attribute("title") or ""
         for tus, arac in (("l", "Kalem"), ("o", "Ok"), ("y", "Yazı"), ("s", "Silgi"), ("k", "Kart")):
             s.keyboard.press(tus)
             self.kontrol(arac in eski(), f"{tus.upper()} {arac} aracını seçmedi (kartlı sekme)")
@@ -859,8 +859,8 @@ class IkiKisi(Persona):
                     kayip += 1
             for i in range(8):
                 arac = ["Kalem", "Kart"][i % 2]
-                self.insan_tik(a, a.locator("#araclar .arac", has_text=arac))
-                if not self.bekle(lambda: a.locator("#araclar .arac.on", has_text=arac).count() == 1, sure=1):
+                self.insan_tik(a, a.locator(f"#araclar .arac[title^='{arac}']"))
+                if not self.bekle(lambda: a.locator(f"#araclar .arac.on[title^='{arac}']").count() == 1, sure=1):
                     kayip += 1
         finally:
             dur.set()
@@ -1876,75 +1876,76 @@ class Kota(Persona):
         })
         self.kontrol(kod == 200, f"POST /api/kota başarısız: {kod} {j}")
 
-        # 1) Masaüstü 1280x800: 7 hesap tek satırda, doğru renkler ve kurallar
+        # 1) Masaüstü 1280x800: birleşik araç çubuğunda tek Kota kapsülü + 3 sağlayıcı özeti
         s = self.sayfa(viewport={"width": 1280, "height": 800})
-        bar = s.locator("#kota-bar")
-        self.kontrol(bar.is_visible(), "#kota-bar görünmüyor")
-        self.kontrol(s.evaluate("() => document.body.classList.contains('kota-acik')"), "body.kota-acik sınıfı eklenmedi")
-        self.kontrol(s.locator("#kota-bar .kota-oge").count() == 7,
-                     f"7 ayrı hesap beklenirken {s.locator('#kota-bar .kota-oge').count()} görünüyor")
-        self.kontrol(s.locator("#kota-bar .kota-ayr").count() == 2, "3 sağlayıcı grubu arasında 2 ayraç yok")
-
-        tek_satir = s.evaluate("() => { const b = document.querySelector('#kota-bar'); return b.scrollWidth <= b.clientWidth + 2; }")
-        self.kontrol(tek_satir, "1280px'te 7 hesap #kota-bar içinde tek satıra sığmadı")
-
-        beklenen = {
-            "claude-1": ("k-yesil", "64%"),
-            "claude-2": ("k-kirmizi", "0%"),       # haftalık 0 -> etkin kota 0% (kırmızı)
-            "agy-1": ("k-yesil", "72%"),
-            "agy-2": ("k-sari", "34%"),
-            "codex-1": ("k-kirmizi", "12%"),
-            "codex-2": ("k-bilinmiyor", "bilinmiyor"),  # bayat (>900 sn)
-            "codex-3": ("k-bilinmiyor", "bilinmiyor"),  # çevrimdışı ön-kayıt
-        }
-        for kid, (sinif, yazi) in beklenen.items():
-            oge = s.locator(f"#kota-bar .kota-oge[data-kid='{kid}']")
-            self.kontrol(oge.count() == 1, f"hesap düğmesi yok: {kid}")
-            cls = oge.get_attribute("class") or ""
-            txt = (oge.locator(".kota-yuz").text_content() or "").strip()
-            self.kontrol(sinif in cls and txt == yazi, f"{kid} beklenmedik durum: class={cls!r}, yuz={txt!r}")
-        # Tükendi ek havuzu olan AGY-1 çipinde uyarı noktası görünmeli, Claude-1'de görünmemeli
-        self.kontrol(s.locator("#kota-bar .kota-oge[data-kid='agy-1'] .kota-ek-uyari").count() == 1,
-                     "tükenen ek havuz için .kota-ek-uyari noktası görünmüyor")
-        self.kontrol(s.locator("#kota-bar .kota-oge[data-kid='claude-1'] .kota-ek-uyari").count() == 0,
-                     "dolu ek havuzda gereksiz .kota-ek-uyari noktası var")
+        tetik = s.locator("#kota-tetik")
+        self.kontrol(tetik.is_visible(), "#kota-tetik görünmüyor")
+        self.kontrol(tetik.locator(".kt-grup").count() == 3,
+                     f"3 sağlayıcı özeti beklenirken {tetik.locator('.kt-grup').count()} görünüyor")
+        self.kontrol(tetik.locator(".kt-grup[data-saglayici='claude'] .kt-yuz").text_content() == "64%",
+                     "Claude özet yüzdesi 64% değil")
+        self.kontrol(tetik.locator(".kt-grup[data-saglayici='claude'] .kt-uyari").count() == 1,
+                     "Claude'daki %0 hesap için uyarı noktası görünmüyor")
+        self.kontrol(tetik.locator(".kt-grup[data-saglayici='antigravity'] .kt-yuz").text_content() == "72%",
+                     "Antigravity özet yüzdesi 72% değil")
+        self.kontrol(tetik.locator(".kt-grup[data-saglayici='antigravity'] .kt-uyari").count() == 1,
+                     "Antigravity'deki %0 ek havuz için uyarı noktası görünmüyor")
+        self.kontrol(tetik.locator(".kt-grup[data-saglayici='codex'] .kt-yuz").text_content() == "12%",
+                     "Codex özet yüzdesi 12% değil")
+        self.kontrol("k-kirmizi" in (tetik.locator(".kt-grup[data-saglayici='codex']").get_attribute("class") or ""),
+                     "Codex kritik 12% kırmızı değil")
 
         r_masa = self.duzen(s, "kota masaüstü 1280")
         self.kontrol(not r_masa["yatayTasma"], "1280px'te sayfa yana taşıyor")
+        self.foto(s, "00-masaustu-kapali")
 
-        # 2) Masaüstü hover -> #kota-pop viewport içinde, 5 saatlik + haftalık + sıfırlama + ek pencere
-        s.locator("#kota-bar .kota-oge[data-kid='claude-1']").hover()
+        # 2) Masaüstü hover -> #kota-pop viewport içinde, 7 hesap ayrı ayrı + 5 saatlik + haftalık + sıfırlama + ek pencere
+        tetik.hover()
         pop = s.locator("#kota-pop")
         pop.wait_for(state="visible", timeout=2000)
         self.kontrol(self._pop_icerde(s, 1280, 800), "masaüstü hover #kota-pop viewport dışına taşıyor")
+        self.kontrol(pop.locator(".kp-hesap").count() == 7,
+                     f"panelde 7 ayrı hesap beklenirken {pop.locator('.kp-hesap').count()} görünüyor")
+        self.kontrol(pop.locator(".kp-grup").count() == 3, "panelde 3 sağlayıcı grubu yok")
+
+        beklenen = {
+            "claude-1": ("k-yesil", "64%", "canlı"),
+            "claude-2": ("k-kirmizi", "0%", "canlı"),
+            "agy-1": ("k-yesil", "72%", "canlı"),
+            "agy-2": ("k-sari", "34%", "canlı"),
+            "codex-1": ("k-kirmizi", "12%", "canlı"),
+            "codex-2": ("k-bilinmiyor", "bilinmiyor", "bayat"),
+            "codex-3": ("k-bilinmiyor", "bilinmiyor", "bilinmiyor"),
+        }
+        for kid, (sinif, yazi, durum) in beklenen.items():
+            kart = pop.locator(f".kp-hesap[data-kid='{kid}']")
+            self.kontrol(kart.count() == 1, f"panelde hesap kartı yok: {kid}")
+            cls = kart.get_attribute("class") or ""
+            txt = (kart.locator(".kp-yuz").text_content() or "").strip()
+            drm = (kart.locator(".kp-durum").text_content() or "").strip()
+            self.kontrol(sinif in cls and txt == yazi and drm == durum,
+                         f"{kid} beklenmedik durum: class={cls!r}, yuz={txt!r}, durum={drm!r}")
+        self.kontrol(pop.locator(".kp-hesap[data-kid='agy-1'] .kp-ek-nokta").count() == 1,
+                     "tükenen ek havuz için .kp-ek-nokta görünmüyor")
+        self.kontrol(pop.locator(".kp-hesap[data-kid='claude-1'] .kp-ek-nokta").count() == 0,
+                     "dolu ek havuzda gereksiz .kp-ek-nokta var")
+
         ptxt = pop.inner_text()
-        self.kontrol((pop.locator(".kp-durum").text_content() or "").strip() == "canlı",
-                     f"hover popover durum rozeti canlı değil: {pop.locator('.kp-durum').text_content()!r}")
-        for parca in ("Claude-1", "5 saatlik kota", "78%", "Haftalık kota", "64%", "Sıfırlama:", "Sonnet", "Son güncelleme:"):
-            self.kontrol(parca in ptxt, f"hover popover eksik içerik ({parca}): {ptxt!r}")
+        for parca in ("Claude-1", "5 saatlik kota", "78%", "Haftalık kota", "64%", "Sıfırlama:", "Sonnet",
+                      "Haftalık kota doldu", "Havuz kotası", "Claude (AGY)", "Son güncelleme:"):
+            self.kontrol(parca in ptxt, f"kota paneli eksik içerik ({parca}): {ptxt[:260]!r}")
         self.foto(s, "01-masaustu-pop")
 
-        # Haftalık-0 baskılama uyarısı ve bayat/bilinmiyor popover kontrolü
-        s.locator("#kota-bar .kota-oge[data-kid='claude-2']").hover()
-        self.kontrol(self.bekle(lambda: "Haftalık kota doldu" in pop.inner_text()), "haftalık-0 uyarısı popover'da yok")
-        s.locator("#kota-bar .kota-oge[data-kid='codex-2']").hover()
-        self.kontrol(self.bekle(lambda: "bayat" in pop.inner_text().lower()), "bayat hesapta 'bayat' rozeti yok")
-        s.locator("#kota-bar .kota-oge[data-kid='codex-3']").hover()
-        self.kontrol(self.bekle(lambda: "bilinmiyor" in pop.inner_text().lower()), "çevrimdışı hesapta 'bilinmiyor' yok")
-
-        # Escape ile kapatma + klavye focus ile Antigravity ('Havuz kotası' etiketi + ek havuz) açma
+        # Escape ile kapatma + klavye focus ile tekrar açma
         s.keyboard.press("Escape")
         self.kontrol(self.bekle(lambda: not pop.is_visible()), "Escape #kota-pop'u kapatmadı")
-        s.locator("#kota-bar .kota-oge[data-kid='agy-1']").focus()
+        tetik.focus()
         pop.wait_for(state="visible", timeout=2000)
         self.kontrol(self._pop_icerde(s, 1280, 800), "klavye focus #kota-pop viewport dışına taşıyor")
-        agy_txt = pop.inner_text()
-        self.kontrol("Havuz kotası" in agy_txt, f"Antigravity popover'ında 'Havuz kotası' etiketi yok: {agy_txt!r}")
-        self.kontrol("Claude (AGY)" in agy_txt, "ek_pencereler (Claude AGY) popover'da görünmüyor")
         s.keyboard.press("Escape")
         self.kontrol(self.bekle(lambda: not pop.is_visible()), "klavye focus sonrası Escape #kota-pop'u kapatmadı")
 
-        # 3) Canlı SSE güncellemesi: .ekle içinde yarım yazı ve odak kaybolmadan #kota-bar yenilenir
+        # 3) Canlı SSE güncellemesi: .ekle içinde yarım yazı ve odak kaybolmadan #kota-tetik yenilenir
         ekle = self.sutun_kutusu(s, 0).locator(".ekle")
         ekle.click()
         s.keyboard.type("yarım kalan kota notu")
@@ -1957,20 +1958,20 @@ class Kota(Persona):
             }],
         })
         self.kontrol(kod2 == 200, f"canlı POST /api/kota başarısız: {kod2}")
-        c1 = s.locator("#kota-bar .kota-oge[data-kid='codex-1']")
-        self.kontrol(self.bekle(lambda: (c1.locator(".kota-yuz").text_content() or "").strip() == "68%"
-                                and "k-yesil" in (c1.get_attribute("class") or "")),
-                     "canlı SSE güncellemesi #kota-bar'ı yenilemedi")
+        cdx = tetik.locator(".kt-grup[data-saglayici='codex']")
+        self.kontrol(self.bekle(lambda: (cdx.locator(".kt-yuz").text_content() or "").strip() == "68%"
+                                and "k-yesil" in (cdx.get_attribute("class") or "")),
+                     "canlı SSE güncellemesi #kota-tetik'i yenilemedi")
         self.kontrol(ekle.input_value() == "yarım kalan kota notu", "SSE kota güncellemesi .ekle yazısını sildi")
         self.kontrol(s.evaluate("() => document.activeElement.classList.contains('ekle')"),
                      "SSE kota güncellemesi .ekle odağını bozdu")
 
         # 4) Tablet 980x800: taşma ve çakışma yok
         t = self.sayfa(viewport={"width": 980, "height": 800})
-        t.locator("#kota-bar .kota-oge").first.wait_for(state="visible")
+        t.locator("#kota-tetik").wait_for(state="visible")
         r_tab = self.duzen(t, "kota tablet 980")
         self.kontrol(not r_tab["yatayTasma"], "980px tablette sayfa yana taşıyor")
-        t.locator("#kota-bar .kota-oge[data-kid='codex-1']").focus()
+        t.locator("#kota-tetik").focus()
         t.locator("#kota-pop").wait_for(state="visible", timeout=2000)
         self.kontrol(self._pop_icerde(t, 980, 800), "980px tablette #kota-pop viewport dışına taşıyor")
         t.keyboard.press("Escape")
@@ -1978,12 +1979,11 @@ class Kota(Persona):
 
         # 5) Mobil 390x844 (dokunmatik): sıfır yatay sayfa taşması, >=19.5px hedef, dokunarak açılır/kapanır
         m = self.sayfa(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)
-        m.locator("#kota-bar .kota-oge").first.wait_for(state="visible")
+        m.locator("#kota-tetik").wait_for(state="visible")
         r_mob = self.duzen(m, "kota mobil 390")
         self.kontrol(not r_mob["yatayTasma"], "390px mobilde sayfa yana taşıyor")
         self.kontrol(not r_mob["kucukHedef"], f"390px mobilde küçük dokunma hedefi: {r_mob['kucukHedef'][:3]}")
-        m_oge = m.locator("#kota-bar .kota-oge[data-kid='claude-1']")
-        m_oge.tap()
+        m.locator("#kota-tetik").tap()
         mpop = m.locator("#kota-pop")
         mpop.wait_for(state="visible", timeout=2000)
         self.kontrol(self._pop_icerde(m, 390, 844), "390px mobilde #kota-pop viewport dışına taşıyor")
