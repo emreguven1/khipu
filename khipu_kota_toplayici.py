@@ -714,7 +714,7 @@ def ayar_oku(yol):
     if not p.is_file():
         raise RuntimeError(f"Ayar dosyası bulunamadı: {p}")
     try:
-        veri = json.loads(p.read_text(encoding="utf-8"))
+        veri = json.loads(p.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raise RuntimeError("Ayar dosyası okunamadı veya geçersiz JSON")
     if not isinstance(veri, dict):

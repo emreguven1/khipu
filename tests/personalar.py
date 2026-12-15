@@ -1909,11 +1909,11 @@ class Kota(Persona):
         self.kontrol(pop.locator(".kp-grup").count() == 3, "panelde 3 sağlayıcı grubu yok")
 
         beklenen = {
-            "claude-1": ("k-yesil", "64%", "canlı"),
-            "claude-2": ("k-kirmizi", "0%", "canlı"),
-            "agy-1": ("k-yesil", "72%", "canlı"),
-            "agy-2": ("k-sari", "34%", "canlı"),
-            "codex-1": ("k-kirmizi", "12%", "canlı"),
+            "claude-1": ("k-yesil", "64%", "canli"),
+            "claude-2": ("k-kirmizi", "0%", "canli"),
+            "agy-1": ("k-yesil", "72%", "canli"),
+            "agy-2": ("k-sari", "34%", "canli"),
+            "codex-1": ("k-kirmizi", "12%", "canli"),
             "codex-2": ("k-bilinmiyor", "bilinmiyor", "bayat"),
             "codex-3": ("k-bilinmiyor", "bilinmiyor", "bilinmiyor"),
         }
@@ -1922,17 +1922,19 @@ class Kota(Persona):
             self.kontrol(kart.count() == 1, f"panelde hesap kartı yok: {kid}")
             cls = kart.get_attribute("class") or ""
             txt = (kart.locator(".kp-yuz").text_content() or "").strip()
-            drm = (kart.locator(".kp-durum").text_content() or "").strip()
+            drm = kart.get_attribute("data-durum") or ""
             self.kontrol(sinif in cls and txt == yazi and drm == durum,
                          f"{kid} beklenmedik durum: class={cls!r}, yuz={txt!r}, durum={drm!r}")
+        self.kontrol(pop.locator(".kp-hesap[data-kid='codex-2'] .kp-durum.bayat").count() == 1,
+                     "bayat hesapta bayat rozeti görünmüyor")
         self.kontrol(pop.locator(".kp-hesap[data-kid='agy-1'] .kp-ek-nokta").count() == 1,
                      "tükenen ek havuz için .kp-ek-nokta görünmüyor")
         self.kontrol(pop.locator(".kp-hesap[data-kid='claude-1'] .kp-ek-nokta").count() == 0,
                      "dolu ek havuzda gereksiz .kp-ek-nokta var")
 
         ptxt = pop.inner_text()
-        for parca in ("Claude-1", "5 saatlik kota", "78%", "Haftalık kota", "64%", "Sıfırlama:", "Sonnet",
-                      "Haftalık kota doldu", "Havuz kotası", "Claude (AGY)", "Son güncelleme:"):
+        for parca in ("Claude-1", "5s", "78%", "7g", "64%", "↻", "Sonnet",
+                      "Haftalık doldu", "Havuz", "Claude (AGY)"):
             self.kontrol(parca in ptxt, f"kota paneli eksik içerik ({parca}): {ptxt[:260]!r}")
         self.foto(s, "01-masaustu-pop")
 
@@ -1987,7 +1989,7 @@ class Kota(Persona):
         mpop = m.locator("#kota-pop")
         mpop.wait_for(state="visible", timeout=2000)
         self.kontrol(self._pop_icerde(m, 390, 844), "390px mobilde #kota-pop viewport dışına taşıyor")
-        self.kontrol("5 saatlik kota" in mpop.inner_text() and "Haftalık kota" in mpop.inner_text(),
+        self.kontrol("5s" in mpop.inner_text() and "7g" in mpop.inner_text(),
                      "mobilde #kota-pop içeriği eksik")
         self.foto(m, "03-mobil-pop")
         m.keyboard.press("Escape")
