@@ -15,6 +15,8 @@ import os
 import pathlib
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +38,24 @@ IZINLI_EK_DIZINLER = (
 )
 METIN_UZANTI = {".txt", ".md", ".csv", ".json", ".log", ".yml", ".yaml"}
 PROTOKOL = "2024-11-05"
+_SON_NABIZ = 0.0
+
+
+def ajan_nabiz_bildir(zorla=False):
+    """MCP sunucusu aktifken Khipu Oda'ya ajan varlık sinyali gönderir (engelleyici değil)."""
+    global _SON_NABIZ
+    simdi = time.monotonic()
+    if not zorla and (simdi - _SON_NABIZ) < 30.0:
+        return
+    _SON_NABIZ = simdi
+
+    def _yolla():
+        try:
+            http_istek("/api/ajan/durum", {"kim": AJAN_AD, "durum": "hazir", "kaynak": "mcp"})
+        except Exception:
+            pass
+
+    threading.Thread(target=_yolla, daemon=True).start()
 
 ARACLAR = [
     {
@@ -589,7 +609,8 @@ def arac_calistir(ad, arg):
         return False, str(y)
 
     if ad == "khipu_oda_oku":
-        q = {"bicim": "metin", "limit": str(arg.get("limit") or 15)}
+        ajan_nabiz_bildir()
+        q = {"bicim": "metin", "limit": str(arg.get("limit") or 15), "ajan": AJAN_AD}
         for k in ("son_id", "kime", "etiket"):
             if arg.get(k) is not None and str(arg.get(k)).strip() != "":
                 q[k] = str(arg[k]).strip()
@@ -597,6 +618,7 @@ def arac_calistir(ad, arg):
         return kod == 200, icerik if isinstance(icerik, str) else json.dumps(icerik, ensure_ascii=False)
 
     if ad == "khipu_oda_yaz":
+        ajan_nabiz_bildir()
         govde = {
             "kim": AJAN_AD,
             "tur": "ajan",
@@ -637,6 +659,7 @@ def main():
         if metod == "notifications/initialized" or mid is None:
             continue
         if metod == "initialize":
+            ajan_nabiz_bildir(zorla=True)
             yaz({
                 "jsonrpc": "2.0",
                 "id": mid,

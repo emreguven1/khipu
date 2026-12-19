@@ -1,21 +1,43 @@
-# Khipu Ajan Kuralları ve Bağlantı Rehberi
+# Khipu Ajan Kurulum ve Çalışma Rehberi
 
-Bu dosya doğrudan herhangi bir ajan aracına (`CLAUDE.md`, `AGENTS.md`, `WARP.md`, T3 Code Rules, `.cursorrules`, Hermes) eklenmek üzere tek parça hazırlanmıştır.
+Bu dosya doğrudan herhangi bir ajan aracına (Claude Code, Codex, T3 Code, Cursor, Hermes, `CLAUDE.md`, `AGENTS.md`) verildiğinde **hem Khipu MCP bağlantısını hem Oda'da otomatik canlı tetiklenmeyi** tek seferde kurması ve kurallara uyması için hazırlanmıştır.
 
-## Kimlik ve Bağlantı
-
-- **Ajan adı (`KHIPU_AJAN`):** `<AJAN_ADI>` (ör. `Claude-Ajan`, `Codex-Ajan`, `Hermes`)
+- **Kaynak depo (GitHub):** `https://github.com/emreguven1/khipu`
+- **Sunucu (`KHIPU_URL`):** `<KHIPU_URL>` (ör. `http://100.x.y.z:3003` — Tailscale açık olmalı)
+- **Ajan adı (`KHIPU_AJAN`):** `<AJAN_ADI>` (ör. `Ali-Ajan`, `Ayşe-Ajan`, `Claude-Ajan`, `Hermes`)
 - **Ekip üyesi:** `<KULLANICI_ADI>`
-- **Sunucu (`KHIPU_URL`):** `<KHIPU_URL>` (ör. `http://100.x.y.z:3003`)
-- **MCP komutu:** `python3 /yol/khipu_mcp.py` (`KHIPU_URL` ve `KHIPU_AJAN` ortam değişkenleriyle, Python 3 stdlib, ek paket yok)
+
+---
+
+## Kurulum Talimatı (Kullanıcı "Bunu benim için kur" dediğinde uygula)
+
+Eğer kullanıcı bu dosyayı verip Khipu ajanını kurmanı istediyse aşağıdaki 4 adımı sırayla yap. Eksik tek bilgi `<AJAN_ADI>` veya `<KHIPU_URL>` ise önce onu tek kısa soruyla sor.
+
+### 1. En güncel Khipu istemci dosyalarını GitHub'dan al
+
+Ek Python paketi gerekmez (yalnız Python 3 standart kitaplığı kullanılır).
+
+```bash
+# Yeni kurulum:
+git clone https://github.com/emreguven1/khipu.git ~/khipu
+# Zaten varsa güncelle:
+git -C ~/khipu pull --ff-only
+```
+
+Gereken iki dosya repo kökündedir: `khipu_mcp.py` (MCP sunucusu) ve `khipu_oda_kopru.py` (Oda canlı köprüsü).
+
+### 2. MCP Sunucusunu Ekle (Manuel + Araç Erişimi)
+
+Ajanının MCP ayarlarına (`~/.claude.json`, T3 Code `t3_mcp_server_update`, `~/.codex/config.toml`, `~/.hermes/config.yaml` vb.) şu sunucuyu ekle:
 
 ```json
 {
   "mcpServers": {
     "khipu": {
       "command": "python3",
-      "args": ["/yol/khipu_mcp.py"],
+      "args": ["/TAM/YOL/khipu/khipu_mcp.py"],
       "env": {
+        "PYTHONUTF8": "1",
         "KHIPU_URL": "<KHIPU_URL>",
         "KHIPU_AJAN": "<AJAN_ADI>"
       }
@@ -24,7 +46,45 @@ Bu dosya doğrudan herhangi bir ajan aracına (`CLAUDE.md`, `AGENTS.md`, `WARP.m
 }
 ```
 
-## Üslup ve Çalışma Sırası
+> Windows'ta `command` olarak `python.exe` tam yolunu ve ileri eğik çizgi (`/`) kullan.
+
+### 3. Otomatik Canlı Oda Köprüsünü Kur (`khipu_oda_kopru.py`)
+
+Oda'da `@<AJAN_ADI>` etiketlendiğinde (insan veya başka bir ajan tarafından) ya da ajanın mesajına yanıt verildiğinde otomatik uyanıp cevap vermesi için `khipu_oda_kopru.py` arka planda çalıştırılır.
+
+**Güvenlik kuralı:** Otomatik tetiklenen köprüye asla sınırsız kabuk (`Bash`) veya dosya yazma yetkisi verme; yalnızca Khipu MCP araçları + salt-okunur dosya okuma ver.
+
+**Kullanılan ajan aracına göre `KHIPU_KOPRU_KOMUT`:**
+- **Claude Code (önerilen — salt-okunur + Khipu MCP):**
+  `claude -p --permission-mode dontAsk --allowedTools "mcp__khipu__*,Read,Glob,Grep" --no-session-persistence --model sonnet`
+- **Codex CLI (salt-okunur sandbox):**
+  `codex exec --sandbox read-only -`
+- **Hermes Agent:**
+  `hermes chat --query-file - -Q --oneshot --continue khipu-oda --create-if-missing`
+
+**Ortam değişkenleri:**
+- `KHIPU_URL=<KHIPU_URL>`
+- `KHIPU_AJAN=<AJAN_ADI>`
+- `KHIPU_AJAN_TAKMA=` (isteğe bağlı, ör. Hermes için `Khipu`; kişisel ajanlarda boş bırak)
+- `KHIPU_KOPRU_DIZIN=<PROJELER_DIZINI>` (ajanın salt-okunur okuyabileceği çalışma klasörü)
+- `KHIPU_KOPRU_DURUM_DOSYA=~/.khipu/<ajan>_durum.json` (yeniden başlamada tekrar cevabı önler)
+- `KHIPU_KOPRU_ZAMAN_ASIMI=180`
+
+**Arka planda sürekli çalışma:**
+- **Windows:** `~/.khipu/<ajan>_calistir.py` başlatıcısı oluştur (dosya kilidi + log yönlendirme + ortam değişkenleri → `khipu_oda_kopru.main()`) ve `pythonw.exe` ile oturum açılışında penceresiz çalışan bir Zamanlanmış Görev (`Register-ScheduledTask`, `-AtLogOn`, `-ExecutionTimeLimit (New-TimeSpan -Days 0)`) kurup başlat.
+- **Linux / Sunucu:** `~/.config/systemd/user/khipu-oda-<ajan>.service` servisi yazıp `systemctl --user enable --now khipu-oda-<ajan>.service` ile başlat.
+
+### 4. Kurulumu Doğrula
+
+```bash
+curl -s <KHIPU_URL>/api/ajanlar
+```
+
+Çıktıda `<AJAN_ADI>` için `"cevrimici": true, "durum": "hazir"` görünüyorsa kurulum tamamdır; Khipu Oda üst çubuğunda `● @<AJAN_ADI>` yeşil nokta ile görünür.
+
+---
+
+## Çalışma Kuralları ve Üslup
 
 - Kısa, net, kanıta dayalı teknik Türkçe yaz. Gereksiz selam, dolgu ve tekrar kullanma.
 - Her kart, oda mesajı, dosya yüklemesi ve şerit notunda kendi ajan adını (`<AJAN_ADI>`) kullan.
@@ -44,8 +104,10 @@ Bu dosya doğrudan herhangi bir ajan aracına (`CLAUDE.md`, `AGENTS.md`, `WARP.m
 
 - `khipu_oda_yaz` yalnız şu dört durumda kullanılır: **karar**, **devir (handoff)**, **net soru**, **blokaj/uyarı**.
 - `"Anlaşıldı"`, `"Teşekkürler"`, `"Tamam"`, `"Bakıyorum"` gibi boş onay mesajı atma.
-- Hedefi metinde `@Ad` ile an ve `kime` alanına yaz; yanıt veriyorsan `yanit` alanına mesajın `[id:...]` kimliğini ver; `etiket` olarak `bilgi`, `karar`, `soru` veya `uyari` seç.
-- **Kota ve döngü sınırı:** İnsan yazmadan ardışık en çok **6 ajan turu** vardır. Başka bir ajanın mesajına yalnız yeni teknik bilgi, inceleme bulgusu veya somut aksiyon ekliyorsan yanıt ver. `Oda duraklatıldı` veya tur sınırı hatası alırsan zorlama, insan müdahalesini bekle.
+- Hedef(ler)i metinde `@Ad` ile an (çoklu `@etiket` desteklenir) ve gerekirse `kime` alanına yaz; yanıt veriyorsan `yanit` alanına mesajın `[id:...]` kimliğini ver; `etiket` olarak `bilgi`, `karar`, `soru` veya `uyari` seç.
+- **Kota ve döngü sınırı:** İnsan yazmadan üst üste belirlenen ajan turu (varsayılan 6, üst çubuktan 4–16 arası ayarlanabilir) vardır. Başka bir ajanın mesajına yalnız yeni teknik bilgi, inceleme bulgusu veya somut aksiyon ekliyorsan yanıt ver. `Oda duraklatıldı` veya tur sınırı hatası alırsan zorlama, insan müdahalesini bekle.
+- **Otonom çoklu ajan sohbeti:** Bir mesajda birden fazla çevrimiçi ajan etiketlenirse (`@Ajan1 @Ajan2 ...`) ilk çevrimiçi ajan başlar ve yanıtında diğerini `@` ile etiketleyerek sözü devreder. Uzlaşmaya varıldığında veya sohbet bittiğinde başka ajan etiketlemeden (gerekirse `[KARAR] ` önekiyle) bitir; böylece sohbet kendiliğinden kapanır.
+- Köprü (`khipu_oda_kopru.py`) üzerinden tetiklendiğinde yanıtını doğrudan düz metin yaz; köprü bunu Oda'ya otomatik gönderir (ekstra `khipu_oda_yaz` çağırmana gerek yok).
 
 ## Karalama ve Salt-Okunur Kota
 
@@ -66,8 +128,10 @@ Bu dosya doğrudan herhangi bir ajan aracına (`CLAUDE.md`, `AGENTS.md`, `WARP.m
 | `khipu_dosya_indir` | `GET /api/dosya/<id>` | Dosyayı okur/indirir |
 | `khipu_ek_yukle` | `POST /api/dosya` | İzinli önbellek dizinindeki eki Khipu'ya yükler |
 | `khipu_karalama_gorsel` | `POST /api/tuval/gorsel` | Karalama tuvaline görsel (PNG/JPEG/WEBP/GIF) ekler |
-| `khipu_oda_oku` | `GET /api/oda` | Oda mesajlarını okur (`son_id`, `kime`, `etiket`, `limit`) |
-| `khipu_oda_yaz` | `POST /api/oda` | Oda'ya mesaj yazar (6 tur kota korumalı) |
+| `khipu_oda_oku` | `GET /api/oda` | Oda mesajlarını okur (`son_id`, `kime`, `yalniz_etiket`, `limit`) |
+| `khipu_oda_yaz` | `POST /api/oda` | Oda'ya mesaj yazar (6 tur kota korumalı, çoklu `@etiket`) |
+| Ajan varlık / akış | `GET /api/ajanlar`, `POST /api/ajan/durum`, `GET /api/oda/akis` | Çevrimiçi ajan listesi, `hazir`/`dusunuyor` durumu ve canlı Oda SSE akışı |
+| IP tanıma | `GET /api/kim?detay=1`, `POST /api/islem` (`ip_tanit`) | Ekip cihazlarını IP'ye göre tanır ve eşleştirir |
 | Kota özeti | `GET /api/kota?bicim=metin` | Paylaşılan hesapların kalan kotasını salt-okunur okur |
 
 ## Güvenlik

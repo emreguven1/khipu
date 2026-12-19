@@ -52,6 +52,8 @@ def _float_env(ad, varsayilan):
 
 
 ODA_AJAN_BEKLE = _float_env("KHIPU_ODA_BEKLE", 2.0)
+ODA_AJAN_ZAMAN_ASIMI = int(_float_env("KHIPU_AJAN_ZAMAN_ASIMI", 90))
+ODA_SSE_MAX = 32
 ODA_ETIKETLER = ("bilgi", "soru", "karar", "uyari")
 TZ = datetime.timezone(datetime.timedelta(hours=3))
 
@@ -204,6 +206,11 @@ def host_izinli_mi(host_hdr, izinli=None):
 
 kilit = threading.RLock()
 dinleyiciler = set()
+dinleyici_ip = {}     # queue -> norm IP (odada çevrimiçi IP'ler)
+son_gorulen_ip = {}   # norm IP -> son görülme epoch (en çok 40)
+oda_dinleyiciler = set()  # /api/oda/akis ajan SSE kuyrukları
+AJAN_DURUM = {}       # katla(ad) -> {"ad", "durum", "not", "son_gorulme", "kaynak", "takma", "son_okuma_z"}
+_ODA_DURUM_IMZA = None
 kirli = threading.Event()
 OLAYLAR = []          # arka plan değişiklik günlüğü (UI'da gösterilmez; ajanlar /api/degisiklikler ile okur)
 _OLAY_YAZILAN = 0
@@ -212,27 +219,139 @@ _ODA_SON_ZAMAN = {}   # katla(kim) -> (epoch, metin): spam / tekrar koruması
 _ODA_ETIKET_RX = re.compile(r"(?:^|[\s(])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30})")
 
 
+def ip_norm(ip):
+    ham = str(ip or "").strip()
+    if ham.startswith("::ffff:"):
+        ham = ham[7:]
+    return ham
+
+
 def _ip_harita_yukle():
     h = {}
     for parca in os.environ.get("KHIPU_IP_AD", "").split(","):
         if "=" not in parca:
             continue
         ip, ad = parca.split("=", 1)
-        ip, ad = ip.strip(), " ".join(ad.split())[:30]
+        ip, ad = ip_norm(ip), " ".join(ad.split())[:30]
         if ip and ad:
             h[ip] = ad
     return h
 
 
+def _ajan_env_yukle():
+    ham = os.environ.get("KHIPU_AJANLAR", "Hermes")
+    liste = []
+    gordu = set()
+    for parca in ham.split(","):
+        parca = parca.strip()
+        if not parca:
+            continue
+        if ":" in parca:
+            ad_ham, aciklama = parca.split(":", 1)
+        else:
+            ad_ham, aciklama = parca, ""
+        ad = " ".join(ad_ham.split())[:30]
+        acik = " ".join(aciklama.split())[:80]
+        anahtar = ad.replace("İ", "i").replace("I", "ı").lower().strip()
+        if ad and anahtar not in gordu:
+            gordu.add(anahtar)
+            liste.append({"ad": ad, "not": acik})
+    return liste
+
+
 IP_AD_HARITA = _ip_harita_yukle()
+AJAN_ENV = _ajan_env_yukle()
+
+
+def ip_goruldu(ip):
+    ham = ip_norm(ip)
+    if not ham:
+        return
+    son_gorulen_ip[ham] = int(time.time())
+    if len(son_gorulen_ip) > 40:
+        eski = sorted(son_gorulen_ip.items(), key=lambda kv: kv[1])[:-40]
+        for k, _ in eski:
+            son_gorulen_ip.pop(k, None)
+
+
+def tum_ip_harita():
+    birlesik = dict(IP_AD_HARITA)
+    dinamik = D.get("ip_ad") if isinstance(globals().get("D"), dict) else None
+    if isinstance(dinamik, dict):
+        for ip, ad in dinamik.items():
+            nip = ip_norm(ip)
+            if not nip:
+                continue
+            if ad:
+                birlesik[nip] = str(ad)
+            else:
+                birlesik.pop(nip, None)
+    return birlesik
 
 
 def istemci_ad(ip):
-    ham = str(ip or "").strip()
-    if ham.startswith("::ffff:"):
-        ham = ham[7:]
+    ham = ip_norm(ip)
+    if not ham:
+        return ("Ekip", False)
+    dinamik = D.get("ip_ad") if isinstance(globals().get("D"), dict) else None
+    if isinstance(dinamik, dict) and ham in dinamik:
+        ad = str(dinamik[ham] or "").strip()
+        return (ad, True) if ad else ("Ekip", False)
     ad = IP_AD_HARITA.get(ham)
     return (ad, True) if ad else ("Ekip", False)
+
+
+def oda_cevrimici():
+    """Aktif SSE bağlantılarını IP'ye göre kişi bazında özetler."""
+    taninan = {}
+    bilinmeyen = {}
+    for ip in list(dinleyici_ip.values()):
+        ham = ip_norm(ip)
+        if not ham:
+            continue
+        ad, ok = istemci_ad(ham)
+        if ok:
+            k = katla(ad)
+            if k not in taninan:
+                taninan[k] = {"ad": ad, "tanindi": True, "ip": ham, "sayi": 1}
+            else:
+                taninan[k]["sayi"] += 1
+        else:
+            if ham not in bilinmeyen:
+                bilinmeyen[ham] = {"ad": "Ekip", "tanindi": False, "ip": ham, "sayi": 1}
+            else:
+                bilinmeyen[ham]["sayi"] += 1
+    sonuc = sorted(taninan.values(), key=lambda x: katla(x["ad"]))
+    sonuc.extend(sorted(bilinmeyen.values(), key=lambda x: x["ip"]))
+    return sonuc
+
+
+def ip_eslesme_ozet(ben_ip=None):
+    """GET /api/kim?detay=1 için mevcut IP, tüm eşleştirmeler ve tanınmayan aktif/yakın IP'ler."""
+    ben = ip_norm(ben_ip)
+    ad, tanindi = istemci_ad(ben)
+    aktif_set = set(dinleyici_ip.values())
+    dinamik = D.get("ip_ad") if isinstance(globals().get("D"), dict) else {}
+    birlesik = tum_ip_harita()
+    harita = []
+    for ip, kisi in sorted(birlesik.items(), key=lambda kv: (katla(kv[1]), kv[0])):
+        harita.append({
+            "ip": ip,
+            "ad": kisi,
+            "kaynak": "kayitli" if ip in dinamik else "ortam",
+            "cevrimici": ip in aktif_set,
+        })
+    simdi_z = int(time.time())
+    taninmayan = []
+    for ip in sorted(set(aktif_set) | set(son_gorulen_ip.keys())):
+        if ip in birlesik:
+            continue
+        gorulme = son_gorulen_ip.get(ip, 0)
+        if ip not in aktif_set and (simdi_z - gorulme) > 86400:
+            continue
+        taninmayan.append({"ip": ip, "cevrimici": ip in aktif_set, "son_gorulme": gorulme})
+    taninmayan.sort(key=lambda x: (not x["cevrimici"], -x["son_gorulme"], x["ip"]))
+    return {"ad": ad, "tanindi": tanindi, "ip": ben, "harita": harita, "taninmayanlar": taninmayan}
 TG_AKTIF = False      # khipu_tg açınca True
 TG_BEKLEYEN = {}      # kart id -> {"z", "tur": yeni|degisti, "tahta"}: Telegram'a bildirilecek tarihler
 
@@ -395,6 +514,7 @@ def bos_durum():
         "arsiv": [],
         "cop": [],
         "gocler": ["ortak"],
+        "ip_ad": {},
         "oda_ayar": {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX},
     }
 
@@ -685,6 +805,8 @@ def gocur(d):
     oa.setdefault("duraklatildi", False)
     oa.setdefault("ajan_zincir", 0)
     oa.setdefault("ajan_tur_sinir", ODA_AJAN_TUR_MAX)
+    if not isinstance(d.get("ip_ad"), dict):
+        d["ip_ad"] = {}
     for t in tt.values():
         for k in t["kartlar"]:
             if k.get("tarih") and "tson" not in k:
@@ -742,16 +864,220 @@ def oda_dosya_yenile():
         pass
 
 
+def etiket_norm(s):
+    """@etiket eşleştirmesi için Türkçe/ASCII ve tire-altçizgi duyarsız normalleştirme."""
+    h = katla(str(s or "").lstrip("@")).translate(str.maketrans("çğıöşü", "cgiosu"))
+    return h.replace("-", "").replace("_", "")
+
+
+def _ajan_eslesen_adlar(ad_ham):
+    """Bir ajan adı için anahtar + kayıtlı takma ad anahtarları kümesini döndürür."""
+    hk = etiket_norm(ad_ham)
+    if not hk:
+        return set()
+    hedefler = {hk}
+    for k, v in AJAN_DURUM.items():
+        vk = etiket_norm(v.get("ad") or k)
+        takmalar = {etiket_norm(t) for t in (v.get("takma") or []) if etiket_norm(t)}
+        if hk == vk or hk in takmalar:
+            hedefler.add(vk)
+            hedefler.update(takmalar)
+    return hedefler
+
+
+def _mesaj_hedef_anahtarlar(m):
+    hedefler = set()
+    if m.get("kime"):
+        hedefler.add(etiket_norm(m["kime"]))
+    for x in (m.get("kimeler") or []):
+        hx = etiket_norm(x)
+        if hx:
+            hedefler.add(hx)
+    for es in _ODA_ETIKET_RX.finditer(str(m.get("metin") or "")):
+        hedefler.add(etiket_norm(es.group(1)))
+    hedefler.discard("")
+    return hedefler
+
+
+def ajan_durum_guncelle(o):
+    """Ajan çevrimiçi / düşünüyor / çevrimdışı durumunu günceller."""
+    kim = temiz(o.get("kim"), 30, "Ajan adı")
+    anahtar = katla(kim)
+    onceki = AJAN_DURUM.get(anahtar) or {}
+    durum = o.get("durum") if o.get("durum") in ("hazir", "dusunuyor", "cevrimdisi") else "hazir"
+    not_ham = "".join(c for c in str(o.get("not") or "") if ord(c) >= 32)
+    not_m = " ".join(not_ham.split())[:100]
+    kaynak = " ".join(str(o.get("kaynak") or onceki.get("kaynak") or "kopru").split())[:20] or "kopru"
+    if "takma" in o and isinstance(o.get("takma"), list):
+        takma = []
+        for x in o["takma"]:
+            t = " ".join("".join(c for c in str(x or "") if ord(c) >= 32).split()).lstrip("@")[:30]
+            if t and katla(t) != anahtar and katla(t) not in {katla(z) for z in takma}:
+                takma.append(t)
+        takma = takma[:5]
+    else:
+        takma = list(onceki.get("takma") or [])
+    son_z = 0 if durum == "cevrimdisi" else int(time.time())
+    AJAN_DURUM[anahtar] = {
+        "ad": kim,
+        "durum": durum,
+        "not": not_m if durum != "cevrimdisi" else "",
+        "son_gorulme": son_z,
+        "kaynak": kaynak,
+        "takma": takma,
+        "son_okuma_z": int(onceki.get("son_okuma_z") or 0),
+    }
+    return AJAN_DURUM[anahtar]
+
+
+def ajan_okudu_isaretle(ajan_ad):
+    hk = katla(str(ajan_ad or "").lstrip("@"))
+    if not hk:
+        return
+    kayit = AJAN_DURUM.get(hk)
+    simdi_z = int(time.time())
+    if kayit:
+        kayit["son_okuma_z"] = simdi_z
+        if kayit.get("durum") != "dusunuyor":
+            kayit["son_gorulme"] = simdi_z
+            if kayit.get("durum") == "cevrimdisi":
+                kayit["durum"] = "hazir"
+
+
+def ajan_listesi():
+    """Yapılandırılan, bağlı ve Oda'da görülen tüm ajanları canlı durumlarıyla listeler."""
+    simdi_z = int(time.time())
+    tablo = {}
+    for e in AJAN_ENV:
+        k = katla(e["ad"])
+        tablo[k] = {
+            "ad": e["ad"],
+            "durum": "beklemede",
+            "cevrimici": False,
+            "dusunuyor": False,
+            "not": e.get("not") or "",
+            "kaynak": "ayar",
+            "takma": [],
+            "son_gorulme": 0,
+            "son_okuma_z": 0,
+        }
+    for m in ODA[-200:]:
+        if m.get("tur") == "ajan" and m.get("kim"):
+            k = katla(m["kim"])
+            if k not in tablo:
+                tablo[k] = {
+                    "ad": m["kim"],
+                    "durum": "beklemede",
+                    "cevrimici": False,
+                    "dusunuyor": False,
+                    "not": "",
+                    "kaynak": "oda",
+                    "takma": [],
+                    "son_gorulme": 0,
+                    "son_okuma_z": 0,
+                }
+    for k, v in AJAN_DURUM.items():
+        g = int(v.get("son_gorulme") or 0)
+        canli = v.get("durum") in ("hazir", "dusunuyor") and g > 0 and (simdi_z - g) <= ODA_AJAN_ZAMAN_ASIMI
+        dus = canli and v.get("durum") == "dusunuyor"
+        mevcut = tablo.get(k) or {}
+        tablo[k] = {
+            "ad": v.get("ad") or mevcut.get("ad") or k,
+            "durum": "dusunuyor" if dus else ("hazir" if canli else "beklemede"),
+            "cevrimici": canli,
+            "dusunuyor": dus,
+            "not": (v.get("not") or "") if canli else (mevcut.get("not") or ""),
+            "kaynak": v.get("kaynak") or mevcut.get("kaynak") or "kopru",
+            "takma": list(v.get("takma") or []),
+            "son_gorulme": g,
+            "son_okuma_z": int(v.get("son_okuma_z") or 0),
+        }
+    # Her ajan için son kendi mesajından / okumasından sonra onu açıkça etiketleyen okunmamış mesaj sayısı
+    son_mesaj_z = {}
+    for m in ODA[-200:]:
+        if m.get("tur") == "ajan" and m.get("kim"):
+            km = katla(m["kim"])
+            son_mesaj_z[km] = max(son_mesaj_z.get(km, 0), int(m.get("z") or 0))
+    for k, a in tablo.items():
+        esik = max(son_mesaj_z.get(k, 0), int(a.get("son_okuma_z") or 0))
+        hedefler = {etiket_norm(a.get("ad") or k)} | {etiket_norm(t) for t in a.get("takma") or [] if etiket_norm(t)}
+        say = 0
+        for m in ODA[-100:]:
+            if int(m.get("z") or 0) <= esik:
+                continue
+            if etiket_norm(m.get("kim")) in hedefler:
+                continue
+            m_hedef = _mesaj_hedef_anahtarlar(m)
+            if m_hedef & hedefler:
+                say += 1
+        a["okunmamis"] = say
+        a.pop("son_okuma_z", None)
+    sira = {"dusunuyor": 0, "hazir": 1, "beklemede": 2}
+    return sorted(tablo.values(), key=lambda x: (sira.get(x["durum"], 9), katla(x["ad"])))
+
+
+def oda_durum_genel():
+    return {"kisiler": oda_cevrimici(), "ajanlar": ajan_listesi()}
+
+
+def _oda_durum_imza():
+    od = oda_durum_genel()
+    return json.dumps(od, ensure_ascii=False, separators=(",", ":"))
+
+
+def oda_durum_yayinla(haric=None):
+    """Odadaki çevrimiçi kişiler veya ajan durumu değiştiyse SSE'ye yayınlar; surum değişmez."""
+    global _ODA_DURUM_IMZA
+    imza = _oda_durum_imza()
+    if imza == _ODA_DURUM_IMZA:
+        return False
+    _ODA_DURUM_IMZA = imza
+    veri = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
+    for q in list(dinleyiciler):
+        if q is haric:
+            continue
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            q.put_nowait(veri)
+        except queue.Full:
+            pass
+    return True
+
+
+def oda_olay_yayinla(mesaj):
+    """Yeni Oda mesajını /api/oda/akis dinleyen ajan köprülerine anında iletir."""
+    if not oda_dinleyiciler:
+        return
+    veri = json.dumps(mesaj, ensure_ascii=False, separators=(",", ":"))
+    for q in list(oda_dinleyiciler):
+        try:
+            q.put_nowait(veri)
+        except queue.Full:
+            try:
+                q.get_nowait()
+                q.put_nowait(veri)
+            except (queue.Empty, queue.Full):
+                pass
+
+
 def oda_mesaj_ekle(o):
     """Oda'ya mesaj ekler. Ajanlar için kota/döngü/bekleme/tekrar korumalarını zorunlu uygular."""
     tur = "insan" if o.get("tur") == "insan" else "ajan"
+    ham_ip = ip_norm(o.get("_ip"))
+    if ham_ip:
+        ip_goruldu(ham_ip)
     if tur == "insan":
-        ip_ad, tanindi = istemci_ad(o.get("_ip"))
+        ip_ad, tanindi = istemci_ad(ham_ip)
         if tanindi:
             kim = ip_ad
         else:
             ham_kim = " ".join("".join(c for c in str(o.get("kim") or "") if ord(c) >= 32).split())[:30]
             kim = ham_kim or "Ekip"
+            if o.get("hatirla") and ham_ip and ham_kim and katla(ham_kim) != "ekip":
+                D.setdefault("ip_ad", {})[ham_ip] = ham_kim
     else:
         kim = temiz(o.get("kim"), 30, "Gönderen")
     metin = str(o.get("metin") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -760,15 +1086,32 @@ def oda_mesaj_ekle(o):
         raise Hata("Mesaj boş olamaz")
     if len(metin) > ODA_HARF:
         raise Hata(f"Mesaj en çok {ODA_HARF} harf olabilir ({len(metin)} yazıldı)")
-    kime = " ".join(str(o.get("kime") or "").split()).lstrip("@")[:30]
-    if not kime:
-        es = _ODA_ETIKET_RX.search(metin)
-        if es:
-            kime = es.group(1)[:30]
-    etiket = o.get("etiket") if o.get("etiket") in ODA_ETIKETLER else "bilgi"
     yanit = str(o.get("yanit") or "").strip() or None
-    if yanit and not any(m["id"] == yanit for m in ODA):
+    ref_m = next((m for m in ODA if m["id"] == yanit), None) if yanit else None
+    if yanit and not ref_m:
         yanit = None
+
+    kimeler = []
+    gordu = set()
+
+    def _hedef_ekle(ad_ham):
+        h = " ".join(str(ad_ham or "").split()).lstrip("@")[:30]
+        if h and katla(h) not in gordu:
+            gordu.add(katla(h))
+            kimeler.append(h)
+
+    if o.get("kime"):
+        _hedef_ekle(o.get("kime"))
+    if isinstance(o.get("kimeler"), list):
+        for x in o["kimeler"]:
+            _hedef_ekle(x)
+    for es in _ODA_ETIKET_RX.finditer(metin):
+        _hedef_ekle(es.group(1))
+    # İnsan 'Yanıtla' deyip @ yazmazsa hedefi yanıttan çıkar; ajanlar sohbeti bitirebilmek için hedefi açıkça yazar
+    if tur == "insan" and not kimeler and ref_m and ref_m.get("kim") and katla(ref_m["kim"]) != katla(kim):
+        _hedef_ekle(ref_m["kim"])
+    kime = kimeler[0] if kimeler else ""
+    etiket = o.get("etiket") if o.get("etiket") in ODA_ETIKETLER else "bilgi"
 
     ayar = D.setdefault("oda_ayar", {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX})
     sinir = max(1, int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX))
@@ -805,7 +1148,11 @@ def oda_mesaj_ekle(o):
         "etiket": etiket,
         "metin": metin,
     }
+    if kimeler:
+        m["kimeler"] = kimeler
     ODA.append(m)
+    if tur == "ajan":
+        ajan_durum_guncelle({"kim": kim, "durum": "hazir", "not": ""})
     if len(ODA) > ODA_MAX:
         del ODA[:-ODA_MAX]
         oda_dosya_yenile()
@@ -816,12 +1163,13 @@ def oda_mesaj_ekle(o):
                 f.write(json.dumps(m, ensure_ascii=False, separators=(",", ":")) + "\n")
         except OSError:
             pass
-    hedef_ek = f" → @{kime}" if kime else ""
+    oda_olay_yayinla(m)
+    hedef_ek = (" → " + ", ".join(f"@{x}" for x in kimeler)) if kimeler else ""
     olay_yaz("oda_yaz", "oda", f"Oda mesajı ({tur}{hedef_ek}): {kisa(metin, 80)}", kim=kim, id=m["id"])
     return m
 
 
-def oda_al(limit=20, son_id=None, kime=None, etiket=None):
+def oda_al(limit=20, son_id=None, kime=None, etiket=None, yalniz_etiket=False):
     bas = 0
     if son_id:
         for i, m in enumerate(ODA):
@@ -830,24 +1178,26 @@ def oda_al(limit=20, son_id=None, kime=None, etiket=None):
                 break
     dilim = ODA[bas:]
     if kime:
-        hk = katla(str(kime).lstrip("@"))
-        if hk:
-            dilim = [
-                m for m in dilim
-                if katla(m.get("kim")) != hk
-                and (
-                    katla(m.get("kime")) in ("", "herkes", hk)
-                    or f"@{hk}" in katla(m.get("metin"))
-                )
-            ]
+        hedefler = _ajan_eslesen_adlar(kime)
+        if hedefler:
+            suzulmus = []
+            for m in dilim:
+                if etiket_norm(m.get("kim")) in hedefler:
+                    continue
+                m_hedef = _mesaj_hedef_anahtarlar(m)
+                if (m_hedef & hedefler) or ("herkes" in m_hedef and (not yalniz_etiket or m.get("tur") == "insan")):
+                    suzulmus.append(m)
+                elif not yalniz_etiket and not m_hedef and katla(m.get("kime")) in ("", "herkes"):
+                    suzulmus.append(m)
+            dilim = suzulmus
     if etiket and etiket in ODA_ETIKETLER:
         dilim = [m for m in dilim if m.get("etiket") == etiket]
     lim = max(1, min(100, int(limit or 20)))
     return dilim[-lim:], len(dilim)
 
 
-def oda_metin(limit=20, son_id=None, kime=None, etiket=None):
-    liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket)
+def oda_metin(limit=20, son_id=None, kime=None, etiket=None, yalniz_etiket=False):
+    liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket, yalniz_etiket=yalniz_etiket)
     ayar = D.get("oda_ayar") or {}
     sinir = int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX)
     zincir = int(ayar.get("ajan_zincir") or 0)
@@ -858,7 +1208,8 @@ def oda_metin(limit=20, son_id=None, kime=None, etiket=None):
         return f"{bas}\n{alt}\n\n(Yeni mesaj yok.)\n"
     satirlar = [bas, alt, ""]
     for m in liste:
-        hedef = f" → @{m['kime']}" if m.get("kime") else ""
+        kimeler = m.get("kimeler") or ([m["kime"]] if m.get("kime") else [])
+        hedef = (" → " + ", ".join(f"@{x}" for x in kimeler)) if kimeler else ""
         et = f" [{m['etiket'].upper()}]" if m.get("etiket") and m["etiket"] != "bilgi" else ""
         yn = f" (yanıt:{m['yanit']})" if m.get("yanit") else ""
         satirlar.append(f"- [{m['saat']}] [{m['tur'].upper()}] {m['kim']}{hedef}{et}{yn} [id:{m['id']}]: {m['metin']}")
@@ -2094,6 +2445,18 @@ def islem(o):
         olay_yaz("oda_duraklat", "oda", "Oda ajanları duraklatıldı" if yeni else "Oda ajanları devam ettirildi")
         return {"duraklatildi": yeni, "ajan_zincir": ayar["ajan_zincir"]}
 
+    elif tip == "oda_tur_sinir":
+        ayar = D.setdefault("oda_ayar", {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX})
+        try:
+            sinir = int(o.get("sinir"))
+        except (TypeError, ValueError):
+            raise Hata("Tur sınırı sayı olmalı")
+        if sinir < 2 or sinir > 20:
+            raise Hata("Tur sınırı 2 ile 20 arasında olmalı")
+        ayar["ajan_tur_sinir"] = sinir
+        olay_yaz("oda_tur_sinir", "oda", f"Oda ajan tur sınırı güncellendi: {sinir}")
+        return {"ajan_tur_sinir": sinir, "ajan_zincir": ayar.get("ajan_zincir", 0)}
+
     elif tip == "oda_karta_cevir":
         mid = o.get("id")
         m = next((x for x in ODA if x["id"] == mid), None)
@@ -2121,6 +2484,40 @@ def islem(o):
         yerlestir(t, k, sid, None)
         olay_yaz("oda_karta_cevir", hedef_tahta, f"Oda mesajı karta çevrildi ({sutun_adi(t, sid)}): {k['metin']}", kim=m["kim"], id=k["id"])
         return {"id": k["id"], "sutun_ad": sutun_adi(t, sid), "mesaj": f"Karta çevrildi → {sutun_adi(t, sid)}"}
+
+    elif tip == "ip_tanit":
+        hedef_ip = ip_norm(o.get("ip") or o.get("_ip"))
+        if not hedef_ip:
+            raise Hata("IP adresi gerekli")
+        try:
+            ipaddress.ip_address(hedef_ip)
+        except ValueError:
+            raise Hata("Geçersiz IP adresi")
+        ad = " ".join("".join(c for c in str(o.get("ad") or "") if ord(c) >= 32).split())[:30]
+        ip_map = D.setdefault("ip_ad", {})
+        if ad:
+            ip_map[hedef_ip] = ad
+            ip_goruldu(hedef_ip)
+            olay_yaz("ip_tanit", "oda", f"IP tanındı: {hedef_ip} → {ad}", kim=ad)
+            return {"ip": hedef_ip, "ad": ad, "tanindi": True, "mesaj": f"{hedef_ip} → {ad} kaydedildi"}
+        if hedef_ip in IP_AD_HARITA:
+            ip_map[hedef_ip] = ""
+        else:
+            ip_map.pop(hedef_ip, None)
+        olay_yaz("ip_tanit", "oda", f"IP eşleştirmesi kaldırıldı: {hedef_ip}")
+        return {"ip": hedef_ip, "ad": "Ekip", "tanindi": False, "mesaj": f"{hedef_ip} eşleştirmesi kaldırıldı"}
+
+    elif tip == "oda_kim_ata":
+        mid = o.get("id")
+        yeni_kim = temiz(o.get("kim"), 30, "Kişi adı")
+        m = next((x for x in ODA if x["id"] == mid), None)
+        if not m:
+            raise Hata("Oda mesajı bulunamadı")
+        eski_kim = m.get("kim") or "Ekip"
+        m["kim"] = yeni_kim
+        oda_dosya_yenile()
+        olay_yaz("oda_kim_ata", "oda", f"Oda göndereni güncellendi: {eski_kim} → {yeni_kim}", kim=yeni_kim, id=mid)
+        return {"id": mid, "kim": yeni_kim, "mesaj": f"Gönderen → {yeni_kim}"}
 
     else:
         raise Hata("Bilinmeyen işlem")
@@ -2154,6 +2551,7 @@ def genel():
         "oda": ODA[-ODA_EKRAN:],
         "oda_toplam": len(ODA),
         "oda_ayar": D.get("oda_ayar") or {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX},
+        "oda_durum": oda_durum_genel(),
         "kota": kota_genel(),
         "cop_sayisi": len(D["cop"]),
         "sinir": {"sutun": SUTUN_KAP, "askida": ASKIDA_KAP, "kart_harf": KART_HARF,
@@ -2181,7 +2579,12 @@ def kaydedici():
     while True:
         kirli.wait()
         time.sleep(1)
-        kaydet()
+        try:
+            kaydet()
+        except Exception as h:
+            print(f"[kayit] hata (yeniden denenecek): {h}", file=sys.stderr, flush=True)
+            kirli.set()
+            time.sleep(5)
 
 
 kayit_kilit = threading.Lock()
@@ -2206,13 +2609,17 @@ def kaydet():
 
 
 def bekci():
+    sayac = 0
     while True:
-        time.sleep(300)
+        time.sleep(30)
+        sayac += 1
         with kilit:
-            a = serit_bayat_temizle()
-            b = cop_kutusu_temizle()
-            if a or b:
-                degisti()
+            oda_durum_yayinla()
+            if sayac % 10 == 0:
+                a = serit_bayat_temizle()
+                b = cop_kutusu_temizle()
+                if a or b:
+                    degisti()
 
 
 def cop_kutusu_temizle():
@@ -2933,16 +3340,32 @@ class Isleyici(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 20
             son_id, kime, etiket = ilk("son_id"), ilk("kime"), ilk("etiket")
+            yalniz_etiket = (ilk("yalniz_etiket") or "").lower() in ("1", "true", "evet")
+            ajan_okuyan = ilk("ajan")
             bicim = (ilk("bicim") or "json").lower()
             with kilit:
+                if ajan_okuyan:
+                    ajan_okudu_isaretle(ajan_okuyan)
+                    oda_durum_yayinla()
                 if bicim == "metin":
-                    return self.cevap(200, oda_metin(limit=limit, son_id=son_id, kime=kime, etiket=etiket), "text/plain; charset=utf-8")
-                liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket)
+                    return self.cevap(200, oda_metin(limit=limit, son_id=son_id, kime=kime, etiket=etiket, yalniz_etiket=yalniz_etiket), "text/plain; charset=utf-8")
+                liste, toplam = oda_al(limit=limit, son_id=son_id, kime=kime, etiket=etiket, yalniz_etiket=yalniz_etiket)
                 return self.cevap(200, {"toplam": toplam, "gosterilen": len(liste), "ayar": D.get("oda_ayar"), "mesajlar": liste})
+        if yol == "/api/oda/akis":
+            return self.oda_akis()
+        if yol == "/api/ajanlar":
+            with kilit:
+                return self.cevap(200, {"ajanlar": ajan_listesi(), "kisiler": oda_cevrimici(), "ayar": D.get("oda_ayar")})
         if yol == "/api/kim":
+            q = parse_qs(urlparse(self.path).query)
+            detay = ((q.get("detay") or [""])[0] or "").lower() in ("1", "true", "evet")
             ip = self.client_address[0]
-            ad, tanindi = istemci_ad(ip)
-            return self.cevap(200, {"ad": ad, "tanindi": tanindi})
+            with kilit:
+                ip_goruldu(ip)
+                if detay:
+                    return self.cevap(200, ip_eslesme_ozet(ip))
+                ad, tanindi = istemci_ad(ip)
+                return self.cevap(200, {"ad": ad, "tanindi": tanindi})
         if yol == "/saglik":
             return self.cevap(200, {"ok": True, "surum": D["surum"]})
         if yol == "/api/akis":
@@ -3136,13 +3559,18 @@ class Isleyici(BaseHTTPRequestHandler):
 
     def akis(self):
         q = queue.Queue(maxsize=1)
+        ca = getattr(self, "client_address", None)
+        ip = ip_norm(ca[0] if ca else "")
         dolu = False
         with kilit:
             if len(dinleyiciler) >= SSE_MAX:
                 dolu = True
             else:
-                ilk = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
                 dinleyiciler.add(q)
+                dinleyici_ip[q] = ip
+                ip_goruldu(ip)
+                ilk = json.dumps(genel(), ensure_ascii=False, separators=(",", ":"))
+                oda_durum_yayinla(haric=q)
         if dolu:
             return self.cevap(503, {"hata": "Çok fazla canlı bağlantı"})
         try:
@@ -3171,7 +3599,58 @@ class Isleyici(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
-            dinleyiciler.discard(q)
+            with kilit:
+                dinleyiciler.discard(q)
+                dinleyici_ip.pop(q, None)
+                oda_durum_yayinla()
+
+    def oda_akis(self):
+        """Ajan köprüleri için hafif Oda mesaj akışı (SSE)."""
+        q_params = parse_qs(urlparse(self.path).query)
+        ajan_ad = ((q_params.get("ajan") or [""])[0] or "").strip()[:30]
+        q = queue.Queue(maxsize=32)
+        dolu = False
+        with kilit:
+            if len(oda_dinleyiciler) >= ODA_SSE_MAX:
+                dolu = True
+            else:
+                oda_dinleyiciler.add(q)
+                if ajan_ad:
+                    ajan_durum_guncelle({"kim": ajan_ad, "durum": "hazir", "kaynak": "kopru"})
+                    oda_durum_yayinla()
+                son_id = ODA[-1]["id"] if ODA else ""
+        if dolu:
+            return self.cevap(503, {"hata": "Çok fazla oda dinleyicisi"})
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
+            hazir_veri = json.dumps({"ok": True, "son_id": son_id}, ensure_ascii=False, separators=(",", ":"))
+            self.wfile.write(f"retry: 2000\nevent: hazir\ndata: {hazir_veri}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                try:
+                    veri = q.get(timeout=20)
+                    satir = f"event: oda\ndata: {veri}\n\n"
+                except queue.Empty:
+                    satir = ": nabiz\n\n"
+                self.wfile.write(satir.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with kilit:
+                oda_dinleyiciler.discard(q)
 
     def do_POST(self):
         if not self._host_denetle():
@@ -3248,11 +3727,15 @@ class Isleyici(BaseHTTPRequestHandler):
             ip = self.client_address[0]
             with kilit:
                 if yol == "/api/islem":
-                    veri = {**o, "_ip": ip} if o.get("tip") == "oda_yaz" else {k: v for k, v in o.items() if k != "_ip"}
+                    veri = {**o, "_ip": ip} if o.get("tip") in ("oda_yaz", "ip_tanit") else {k: v for k, v in o.items() if k != "_ip"}
                     sonuc = islem(veri)
                     degisti()
                     ek = sonuc if isinstance(sonuc, dict) else ({"mesaj": sonuc} if sonuc else {})
                     return self.cevap(200, {"ok": True, "surum": D["surum"], **ek})
+                if yol == "/api/ajan/durum":
+                    kayit = ajan_durum_guncelle(o)
+                    oda_durum_yayinla()
+                    return self.cevap(200, {"ok": True, "ajan": kayit["ad"], "durum": kayit["durum"]})
                 if yol == "/api/serit":
                     s = serit_ekle(o)
                     degisti()
