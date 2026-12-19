@@ -9,6 +9,7 @@ Ortam değişkenleri:
   KHIPU_URL        Varsayılan: http://127.0.0.1:3003
   KHIPU_AJAN       Varsayılan: Hermes
   KHIPU_MEDIA_DIR  Varsayılan: ~/.hermes/cache/documents (Telegram MEDIA: gönderimi için)
+  KORDON_URL       İsteğe bağlı: salt-okunur Kordon izleme sunucusu (ör. http://100.x.y.z:3002)
 """
 import json
 import os
@@ -22,6 +23,7 @@ import urllib.parse
 import urllib.request
 
 KHIPU_URL = os.environ.get("KHIPU_URL", "http://127.0.0.1:3003").rstrip("/")
+KORDON_URL = os.environ.get("KORDON_URL", "").rstrip("/")
 AJAN_AD = os.environ.get("KHIPU_AJAN", "Hermes").strip() or "Hermes"
 HERMES_HOME = pathlib.Path(os.environ.get("HERMES_HOME", str(pathlib.Path.home() / ".hermes"))).resolve()
 MEDIA_DIR = pathlib.Path(os.environ.get("KHIPU_MEDIA_DIR", str(HERMES_HOME / "cache" / "documents"))).resolve()
@@ -384,6 +386,27 @@ ARACLAR = [
     },
 ]
 
+if KORDON_URL:
+    ARACLAR.append({
+        "name": "khipu_sistem_ozet",
+        "description": (
+            "Kordon izleme sunucusundan salt-okunur canlı altyapı durumunu okur "
+            "(sunucular, disk, servis/yedek/veri kalitesi alarmları, siteler ve GitHub repo PR/CI özeti). "
+            "Kabuk/SSH çalıştırmadan canlı sistem sorularını yanıtlamak için kullan."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bolum": {
+                    "type": "string",
+                    "enum": ["ozet", "alarmlar", "sunucular", "repolar", "siteler"],
+                    "default": "ozet",
+                    "description": "Okunacak bölüm: 'ozet' (genel + aktif alarmlar), 'alarmlar', 'sunucular', 'repolar' veya 'siteler'.",
+                }
+            },
+        },
+    })
+
 
 def http_istek(yol, govde=None, ham_bayt=None, baslik_ek=None):
     url = KHIPU_URL + yol
@@ -634,6 +657,50 @@ def arac_calistir(ad, arg):
             ek = f" (kalan ajan turu: {kalan})" if kalan is not None else ""
             return True, f"Oda'ya yazıldı [id:{y.get('id')}]{ek}."
         return False, str(y)
+
+    if ad == "khipu_sistem_ozet":
+        if not KORDON_URL:
+            return False, "KORDON_URL tanımlı değil."
+        bolum = str(arg.get("bolum") or "ozet").strip().lower()
+        if bolum not in ("ozet", "alarmlar", "sunucular", "repolar", "siteler"):
+            bolum = "ozet"
+
+        def _kordon_get(yol):
+            req = urllib.request.Request(KORDON_URL + yol, headers={"Accept": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8", "replace"))
+            except urllib.error.HTTPError as e:
+                return e.code, {"hata": e.read().decode("utf-8", "replace")}
+            except Exception as e:
+                return 0, {"hata": str(e)}
+
+        if bolum == "ozet":
+            k1, oz = _kordon_get("/api/ozet")
+            k2, al = _kordon_get("/api/alarmlar")
+            if k1 != 200 or not isinstance(oz, dict):
+                return False, f"Kordon okunamadı ({k1}): {oz}"
+            satirlar = [
+                f"# Sistem Özeti ({oz.get('guncelleme', '?')}) — genel: {oz.get('genel', '?')}",
+                f"- Sunucular: {(oz.get('sunucular') or {}).get('metin', '?')} (sorunlu: {', '.join((oz.get('sunucular') or {}).get('sorunlu') or []) or 'yok'})",
+                f"- Siteler: {(oz.get('siteler') or {}).get('metin', '?')}",
+                f"- Alarmlar: {(oz.get('alarmlar') or {}).get('metin', '?')}",
+                f"- Repolar: {(oz.get('repolar') or {}).get('toplam', '?')} (son: {(oz.get('repolar') or {}).get('son', '?')}, {(oz.get('repolar') or {}).get('son_ne_zaman', '')})",
+            ]
+            if k2 == 200 and isinstance(al, dict):
+                aktif = al.get("alarmlar") or []
+                if aktif:
+                    satirlar.append("\nAktif Alarmlar:")
+                    for a in aktif[:15]:
+                        satirlar.append(f"- [{a.get('seviye', '?')}] {a.get('metin', a.get('anahtar', '?'))}")
+            return True, "\n".join(satirlar)
+        kod, veri = _kordon_get(f"/api/{bolum}")
+        if kod != 200:
+            return False, f"Kordon /{bolum} okunamadı ({kod}): {veri}"
+        metin = json.dumps(veri, ensure_ascii=False, indent=2)
+        if len(metin) > 12000:
+            metin = metin[:12000] + "\n...(kırpıldı)"
+        return True, metin
 
     return False, f"Bilinmeyen araç: {ad}"
 

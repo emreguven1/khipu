@@ -328,9 +328,82 @@ def test_iki_ajan_kendi_kendine_sohbet():
             p.wait(timeout=5)
 
 
+def test_ajan_rehber_ve_kordon_mcp():
+    """/api/ajan-rehber en güncel KHIPU-AGENT.md'yi döndürmeli; KORDON_URL varsa khipu_sistem_ozet çalışmalı."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class SahteKordon(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            veri = (
+                {"guncelleme": "2026-12-19T12:00:00Z", "genel": "iyi",
+                 "sunucular": {"metin": "2/2", "sorunlu": []},
+                 "siteler": {"metin": "2/2"}, "alarmlar": {"metin": "0"},
+                 "repolar": {"toplam": 3, "son": "khipu", "son_ne_zaman": "bugün"}}
+                if self.path == "/api/ozet"
+                else {"alarmlar": [{"seviye": "ozet", "metin": "Test uyarısı"}]}
+            )
+            gov = json.dumps(veri, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(gov)))
+            self.end_headers()
+            self.wfile.write(gov)
+
+    with tempfile.TemporaryDirectory() as veri:
+        port = bos_port()
+        p = sunucu_baslat(veri, port, KHIPU_IP_AD="127.0.0.1=Ali")
+        k_srv = HTTPServer(("127.0.0.1", 0), SahteKordon)
+        k_port = k_srv.server_address[1]
+        threading.Thread(target=k_srv.serve_forever, daemon=True).start()
+        try:
+            # Dosyalar'a özel KHIPU-AGENT.md yükle -> /api/ajan-rehber onu vermeli
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/dosya?ad=KHIPU-AGENT.md&kim=Ortak",
+                data="# Ozel Rehber Testi\n".encode("utf-8"),
+                headers={"Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=5).read()
+            rehber = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ajan-rehber", timeout=5).read().decode("utf-8")
+            assert "Ozel Rehber Testi" in rehber, rehber
+
+            # MCP sunucusunu KORDON_URL ile başlat -> khipu_sistem_ozet çalışmalı
+            mcp = subprocess.Popen(
+                [sys.executable, os.path.join(KOK, "khipu_mcp.py")],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                env={**os.environ, "KHIPU_URL": f"http://127.0.0.1:{port}", "KORDON_URL": f"http://127.0.0.1:{k_port}", "KHIPU_AJAN": "Ali-Ajan"},
+            )
+            try:
+                def rpc(mid, method, params=None):
+                    req_j = {"jsonrpc": "2.0", "id": mid, "method": method}
+                    if params is not None:
+                        req_j["params"] = params
+                    mcp.stdin.write(json.dumps(req_j, ensure_ascii=False) + "\n")
+                    mcp.stdin.flush()
+                    return json.loads(mcp.stdout.readline())
+
+                rpc(1, "initialize", {"protocolVersion": "2024-11-05"})
+                araclar = {t["name"] for t in rpc(2, "tools/list")["result"]["tools"]}
+                assert "khipu_sistem_ozet" in araclar, araclar
+                oz = rpc(3, "tools/call", {"name": "khipu_sistem_ozet", "arguments": {"bolum": "ozet"}})
+                metin = oz["result"]["content"][0]["text"]
+                assert not oz["result"]["isError"] and "Sunucular: 2/2" in metin and "Test uyarısı" in metin, metin
+            finally:
+                mcp.terminate()
+                mcp.wait(timeout=5)
+        finally:
+            k_srv.shutdown()
+            p.terminate()
+            p.wait(timeout=5)
+
+
 if __name__ == "__main__":
     test_ip_tanima_ve_oda_kim_ata()
     test_ajanlar_coklu_etiket_ve_varlik()
     test_oda_kopru_canli_iletisim()
     test_iki_ajan_kendi_kendine_sohbet()
-    print("Oda IP tanıma + varlık + çoklu @etiket + canlı köprü + otonom sohbet testleri: hepsi geçti.")
+    test_ajan_rehber_ve_kordon_mcp()
+    print("Oda IP tanıma + varlık + çoklu @etiket + canlı köprü + otonom sohbet + rehber/Kordon testleri: hepsi geçti.")

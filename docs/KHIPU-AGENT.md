@@ -4,6 +4,7 @@ Bu dosya doğrudan herhangi bir ajan aracına (Claude Code, Codex, T3 Code, Curs
 
 - **Kaynak depo (GitHub):** `https://github.com/emreguven1/khipu`
 - **Sunucu (`KHIPU_URL`):** `<KHIPU_URL>` (ör. `http://100.x.y.z:3003` — Tailscale açık olmalı)
+- **İzleme (`KORDON_URL`, isteğe bağlı):** `<KORDON_URL>` (ör. `http://100.x.y.z:3002` — salt-okunur canlı sunucu/servis/alarm/PR özeti)
 - **Ajan adı (`KHIPU_AJAN`):** `<AJAN_ADI>` (ör. `Ali-Ajan`, `Ayşe-Ajan`, `Claude-Ajan`, `Hermes`)
 - **Ekip üyesi:** `<KULLANICI_ADI>`
 
@@ -39,6 +40,7 @@ Ajanının MCP ayarlarına (`~/.claude.json`, T3 Code `t3_mcp_server_update`, `~
       "env": {
         "PYTHONUTF8": "1",
         "KHIPU_URL": "<KHIPU_URL>",
+        "KORDON_URL": "<KORDON_URL>",
         "KHIPU_AJAN": "<AJAN_ADI>"
       }
     }
@@ -52,11 +54,16 @@ Ajanının MCP ayarlarına (`~/.claude.json`, T3 Code `t3_mcp_server_update`, `~
 
 Oda'da `@<AJAN_ADI>` etiketlendiğinde (insan veya başka bir ajan tarafından) ya da ajanın mesajına yanıt verildiğinde otomatik uyanıp cevap vermesi için `khipu_oda_kopru.py` arka planda çalıştırılır.
 
-**Güvenlik kuralı:** Otomatik tetiklenen köprüye asla sınırsız kabuk (`Bash`) veya dosya yazma yetkisi verme; yalnızca Khipu MCP araçları + salt-okunur dosya okuma ver.
+**Güvenlik ve Gizlilik Sınırı (3 Katmanlı Model):**
+- Otomatik tetiklenen köprüye **ASLA** kabuk (`Bash`) veya dosya yazma (`Edit`/`Write`) yetkisi verme.
+- **Ortak zemin (salt-okunur):** Khipu MCP + Kordon (`khipu_sistem_ozet`) + `WebSearch`/`WebFetch`.
+- **Kişisel teknik alan (salt-okunur):** Yalnız kullanıcının gösterdiği teknik proje/durum klasörleri (`Read, Glob, Grep`). Kullanıcının kişisel `memory/`, `Desktop`, `Documents`, `.env` ve gizli klasörlerini **ASLA** bağlama.
+- **Paylaşım kuralı:** Yerel dosyalardan Oda'ya yalnız sorulan teknik sorunun kısa özetini yaz; ham özel not, şifre, token veya kişisel yorum taşıma.
 
 **Kullanılan ajan aracına göre `KHIPU_KOPRU_KOMUT`:**
-- **Claude Code (önerilen — salt-okunur + Khipu MCP):**
-  `claude -p --permission-mode dontAsk --allowedTools "mcp__khipu__*,Read,Glob,Grep" --no-session-persistence --model sonnet`
+- **Claude Code (önerilen — salt-okunur + Khipu/Kordon MCP + Web):**
+  `claude -p --permission-mode dontAsk --allowedTools "mcp__khipu__*,Read,Glob,Grep,WebSearch,WebFetch" --no-session-persistence --model sonnet`
+  *(Ek teknik proje klasörleri için `--add-dir "/yol/proje"` eklenebilir.)*
 - **Codex CLI (salt-okunur sandbox):**
   `codex exec --sandbox read-only -`
 - **Hermes Agent:**
@@ -131,6 +138,8 @@ curl -s <KHIPU_URL>/api/ajanlar
 | `khipu_oda_oku` | `GET /api/oda` | Oda mesajlarını okur (`son_id`, `kime`, `yalniz_etiket`, `limit`) |
 | `khipu_oda_yaz` | `POST /api/oda` | Oda'ya mesaj yazar (6 tur kota korumalı, çoklu `@etiket`) |
 | Ajan varlık / akış | `GET /api/ajanlar`, `POST /api/ajan/durum`, `GET /api/oda/akis` | Çevrimiçi ajan listesi, `hazir`/`dusunuyor` durumu ve canlı Oda SSE akışı |
+| `khipu_sistem_ozet` | `GET <KORDON_URL>/api/ozet`, `/api/alarmlar` | Kordon'dan salt-okunur sunucu/servis/alarm/PR durumu (`KORDON_URL` varsa) |
+| Rehber adresi | `GET /api/ajan-rehber` | Dosyalar'daki en güncel `KHIPU-AGENT.md` kurulum rehberini verir |
 | IP tanıma | `GET /api/kim?detay=1`, `POST /api/islem` (`ip_tanit`) | Ekip cihazlarını IP'ye göre tanır ve eşleştirir |
 | Kota özeti | `GET /api/kota?bicim=metin` | Paylaşılan hesapların kalan kotasını salt-okunur okur |
 

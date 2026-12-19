@@ -3356,6 +3356,20 @@ class Isleyici(BaseHTTPRequestHandler):
         if yol == "/api/ajanlar":
             with kilit:
                 return self.cevap(200, {"ajanlar": ajan_listesi(), "kisiler": oda_cevrimici(), "ayar": D.get("oda_ayar")})
+        if yol == "/api/ajan-rehber":
+            with kilit:
+                ds = (D.get("tahtalar") or {}).get("dosya") or {}
+                adaylar = [
+                    d for d in ds.get("dosyalar", [])
+                    if d.get("sutun") != "cop" and not baglanti_mi(d)
+                    and str(d.get("ad") or "").lower() == "khipu-agent.md"
+                ]
+                adaylar.sort(key=lambda x: int(x.get("zaman") or 0), reverse=True)
+                yol_r = dosya_yolu(adaylar[0]["id"]) if adaylar else os.path.join(STATIK, "docs", "KHIPU-AGENT.md")
+            if yol_r and os.path.isfile(yol_r):
+                with open(yol_r, "rb") as f:
+                    return self.cevap(200, f.read(), "text/markdown; charset=utf-8")
+            return self.cevap(404, {"hata": "KHIPU-AGENT.md bulunamadı"})
         if yol == "/api/kim":
             q = parse_qs(urlparse(self.path).query)
             detay = ((q.get("detay") or [""])[0] or "").lower() in ("1", "true", "evet")
