@@ -82,10 +82,51 @@ DOSYA_MAX = 50 * 1024 * 1024          # tek dosya
 DOSYA_TOPLAM = 3 * 1024 ** 3           # sunucu diski dar: toplam sınır
 ACIKLAMA_HARF = 70
 BAGLANTI_HARF = 2000                   # bağlantı (Drive klasörü vb.): yalnız adres saklanır, içerik indirilmez
-GORUNTULENIR = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                ".gif": "image/gif", ".webp": "image/webp", ".txt": "text/plain; charset=utf-8",
-                ".md": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8",
-                ".json": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8"}
+# Tarayıcıda açılabilen türler (gerisi indirilir; yükleme her türü kabul eder).
+# Kod/yapılandırma dosyaları bilerek text/plain sunulur: HTML/SVG/JS çalışmaz, yalnız okunur.
+METIN_UZANTI = (
+    ".txt .md .markdown .rst .csv .tsv .json .jsonl .ndjson .geojson .ipynb .log .out .err "
+    ".py .pyi .js .mjs .cjs .ts .tsx .jsx .vue .svelte .astro .html .htm .css .scss .sass .less "
+    ".java .kt .kts .scala .groovy .gradle .go .rs .c .h .cc .cpp .cxx .hpp .hh .cs .fs .vb .swift .m .mm "
+    ".rb .php .pl .pm .lua .r .jl .dart .ex .exs .erl .hs .clj .elm .zig .nim .sol "
+    ".sh .bash .zsh .fish .ps1 .psm1 .bat .cmd .sql .prisma .graphql .gql .proto "
+    ".yaml .yml .toml .ini .cfg .conf .env .properties .xml .xsd .plist .tf .tfvars .hcl .nix "
+    ".diff .patch .gitignore .dockerignore .editorconfig .lock .srt .vtt .tex .bib"
+).split()
+GORUNTULENIR = {
+    ".pdf": "application/pdf",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp", ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",   # CSP sandbox altında: betik çalışmaz
+    ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg",
+    ".m4a": "audio/mp4", ".flac": "audio/flac", ".opus": "audio/ogg",
+    **{u: "text/plain; charset=utf-8" for u in METIN_UZANTI},
+}
+# Uzantısız ama metin olan bilinen adlar
+METIN_ADLAR = {"dockerfile", "makefile", "procfile", "readme", "license", "changelog", "jenkinsfile",
+               "vagrantfile", "gemfile", "rakefile", "caddyfile", "justfile", "codeowners"}
+# Oda ekleri: Dosyalar'dan ayrı, geçici. Kayıt (ad, boyut, kim, saat) sohbet geçmişinde kalır;
+# dosyanın kendisi ODA_EK_GUN gün sonra ya da alan dolunca (en eskiden başlayarak) diskten silinir.
+ODA_EK_DIZIN = os.path.join(VERI, "oda_ekler")
+ODA_EK_MAX = 10                                               # bir mesaja en çok bu kadar dosya
+ODA_EK_GUN = int(_float_env("KHIPU_ODA_EK_GUN", 14))
+ODA_EK_TOPLAM = int(_float_env("KHIPU_ODA_EK_MB", 1024)) * 1024 * 1024
+ODA_EK_BEKLE_SN = 3600                                        # yüklenip mesaja bağlanmayan ek bu kadar sonra silinir
+ODA_EK_BEKLEYEN = {}                                          # id -> {"ad", "boyut", "z", "kim"}
+
+
+def goruntulenir_tur(ad):
+    """Dosya adından tarayıcıda açılacak türü bulur; açılmayacaksa None (indirilir)."""
+    ad = str(ad or "")
+    uz = os.path.splitext(ad)[1].lower()
+    if uz in GORUNTULENIR:
+        return GORUNTULENIR[uz]
+    if not uz or ad.startswith("."):
+        kok = os.path.basename(ad).lower().lstrip(".")
+        if kok in METIN_ADLAR or ("." + kok) in METIN_UZANTI:
+            return "text/plain; charset=utf-8"
+    return None
 COP_MAX = 30
 DOSYA_KUTU = {"arsiv": "Arşiv", "cop": "Çöp"}   # dosyalar için alt kutular
 COP_GUN = 30                                 # çöp kutusundaki dosya bu kadar gün sonra kalıcı silinir
@@ -1082,7 +1123,8 @@ def oda_mesaj_ekle(o):
         kim = temiz(o.get("kim"), 30, "Gönderen")
     metin = str(o.get("metin") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     metin = "".join(c for c in metin if c in "\n\t" or ord(c) >= 32)
-    if not metin:
+    ekler = oda_ekleri_coz(o.get("ekler"))
+    if not metin and not ekler:
         raise Hata("Mesaj boş olamaz")
     if len(metin) > ODA_HARF:
         raise Hata(f"Mesaj en çok {ODA_HARF} harf olabilir ({len(metin)} yazıldı)")
@@ -1150,6 +1192,10 @@ def oda_mesaj_ekle(o):
     }
     if kimeler:
         m["kimeler"] = kimeler
+    if ekler:
+        m["ekler"] = ekler
+        for e in ekler:
+            ODA_EK_BEKLEYEN.pop(e["id"], None)
     ODA.append(m)
     if tur == "ajan":
         ajan_durum_guncelle({"kim": kim, "durum": "hazir", "not": ""})
@@ -1165,8 +1211,121 @@ def oda_mesaj_ekle(o):
             pass
     oda_olay_yayinla(m)
     hedef_ek = (" → " + ", ".join(f"@{x}" for x in kimeler)) if kimeler else ""
-    olay_yaz("oda_yaz", "oda", f"Oda mesajı ({tur}{hedef_ek}): {kisa(metin, 80)}", kim=kim, id=m["id"])
+    ek_yazi = (f" [+{len(ekler)} dosya: " + ", ".join(e["ad"] for e in ekler) + "]") if ekler else ""
+    olay_yaz("oda_yaz", "oda", f"Oda mesajı ({tur}{hedef_ek}): {kisa(metin, 80)}{kisa(ek_yazi, 120)}", kim=kim, id=m["id"])
     return m
+
+
+def oda_ekleri_coz(ham):
+    """Mesaja eklenecek, Oda'ya yeni yüklenmiş (bekleyen) ek kimliklerini denetler."""
+    if not ham:
+        return []
+    if isinstance(ham, str):
+        ham = [x for x in re.split(r"[\s,]+", ham) if x]
+    if not isinstance(ham, list):
+        raise Hata("ekler bir kimlik listesi olmalı")
+    ekler, gordu = [], set()
+    for x in ham:
+        eid = str((x.get("id") if isinstance(x, dict) else x) or "").strip()
+        if not eid or eid in gordu:
+            continue
+        b = ODA_EK_BEKLEYEN.get(eid)
+        if not b:
+            raise Hata(f"Ek bulunamadı ya da zaten gönderildi: {eid} (önce /api/oda/ek ile yükle)")
+        gordu.add(eid)
+        ekler.append({"id": eid, "ad": b["ad"], "boyut": b["boyut"]})
+    if len(ekler) > ODA_EK_MAX:
+        raise Hata(f"Bir mesaja en çok {ODA_EK_MAX} dosya eklenir")
+    return ekler
+
+
+def oda_ek_yolu(eid):
+    return os.path.join(ODA_EK_DIZIN, eid)
+
+
+def oda_ek_diskten_sil(eid):
+    try:
+        os.remove(oda_ek_yolu(eid))
+    except OSError:
+        pass
+
+
+def oda_ek_bul(eid):
+    """GET için: bekleyen ya da mesaja bağlı ek kaydı (silinmişse 'silindi': True)."""
+    if eid in ODA_EK_BEKLEYEN:
+        return ODA_EK_BEKLEYEN[eid]
+    for m in reversed(ODA):
+        for e in m.get("ekler") or []:
+            if e.get("id") == eid:
+                return e
+    return None
+
+
+def oda_ek_yer_ac(n):
+    """Toplam ek alanı dolarsa en eski mesaj eklerini diskten siler (kayıt sohbette kalır)."""
+    if n > ODA_EK_TOPLAM:
+        raise Hata("Dosya Oda ek alanından büyük")
+    kullanilan = sum(b["boyut"] for b in ODA_EK_BEKLEYEN.values()) + \
+        sum(e.get("boyut", 0) for m in ODA for e in (m.get("ekler") or []) if not e.get("silindi"))
+    degisti_mi = False
+    for m in ODA:
+        if kullanilan + n <= ODA_EK_TOPLAM:
+            break
+        for e in m.get("ekler") or []:
+            if not e.get("silindi"):
+                oda_ek_diskten_sil(e["id"])
+                e["silindi"] = True
+                kullanilan -= e.get("boyut", 0)
+                degisti_mi = True
+    if degisti_mi:
+        oda_dosya_yenile()
+    if kullanilan + n > ODA_EK_TOPLAM:
+        raise Hata("Oda ek alanı dolu; biraz sonra yeniden dene")
+
+
+def oda_ek_temizle():
+    """Süresi dolan ekleri, mesaja bağlanmamış yüklemeleri ve sahipsiz dosyaları diskten kaldırır."""
+    simdi_z = time.time()
+    for eid, b in list(ODA_EK_BEKLEYEN.items()):
+        if simdi_z - b["z"] > ODA_EK_BEKLE_SN:
+            ODA_EK_BEKLEYEN.pop(eid, None)
+            oda_ek_diskten_sil(eid)
+    sinir = simdi_z - ODA_EK_GUN * 86400
+    degisti_mi = False
+    canli = set(ODA_EK_BEKLEYEN)
+    for m in ODA:
+        for e in m.get("ekler") or []:
+            if e.get("silindi"):
+                continue
+            if m.get("z", 0) < sinir:
+                oda_ek_diskten_sil(e["id"])
+                e["silindi"] = True
+                degisti_mi = True
+            else:
+                canli.add(e["id"])
+    if degisti_mi:
+        oda_dosya_yenile()
+    try:
+        adlar = os.listdir(ODA_EK_DIZIN)
+    except OSError:
+        adlar = []
+    for ad in adlar:   # sahipsiz: silinen ya da ODA_MAX ile düşen mesajın eki
+        kok = ad[:-5] if ad.endswith(".part") else ad
+        if kok in canli:
+            continue
+        yol = os.path.join(ODA_EK_DIZIN, ad)
+        try:
+            if ad.endswith(".part") and simdi_z - os.path.getmtime(yol) < ODA_EK_BEKLE_SN:
+                continue   # yükleme sürüyor olabilir
+            os.remove(yol)
+        except OSError:
+            pass
+
+
+def oda_ek_satiri(e):
+    if e.get("silindi"):
+        return f"  📎 {e['ad']} ({boyut_yazi(e.get('boyut', 0))}) — süresi doldu, dosya silindi"
+    return f"  📎 {e['ad']} ({boyut_yazi(e.get('boyut', 0))}) /api/oda/ek/{e['id']} [ek:{e['id']}]"
 
 
 def oda_al(limit=20, son_id=None, kime=None, etiket=None, yalniz_etiket=False):
@@ -1213,6 +1372,8 @@ def oda_metin(limit=20, son_id=None, kime=None, etiket=None, yalniz_etiket=False
         et = f" [{m['etiket'].upper()}]" if m.get("etiket") and m["etiket"] != "bilgi" else ""
         yn = f" (yanıt:{m['yanit']})" if m.get("yanit") else ""
         satirlar.append(f"- [{m['saat']}] [{m['tur'].upper()}] {m['kim']}{hedef}{et}{yn} [id:{m['id']}]: {m['metin']}")
+        for e in m.get("ekler") or []:
+            satirlar.append(oda_ek_satiri(e))
     return "\n".join(satirlar) + "\n"
 
 
@@ -2430,6 +2591,10 @@ def islem(o):
     elif tip == "oda_sil":
         mid = o.get("id")
         once = len(ODA)
+        for m in ODA:
+            if m["id"] == mid:
+                for e in m.get("ekler") or []:
+                    oda_ek_diskten_sil(e["id"])
         ODA[:] = [m for m in ODA if m["id"] != mid]
         if len(ODA) == once:
             raise Hata("Mesaj bulunamadı")
@@ -2470,7 +2635,7 @@ def islem(o):
         if sid in ("bitti", "vazgectik"):
             raise Hata("Buraya yeni kart yazılmaz")
         kapasite_denetle(t, sid)
-        ham = " ".join(m["metin"].split())
+        ham = " ".join(m["metin"].split()) or ("📎 " + ", ".join(e["ad"] for e in m.get("ekler") or []))
         if len(ham) > KART_HARF:
             ham = ham[:KART_HARF - 1] + "…"
         metin, b = kart_metni({"metin": ham})
@@ -2556,7 +2721,8 @@ def genel():
         "cop_sayisi": len(D["cop"]),
         "sinir": {"sutun": SUTUN_KAP, "askida": ASKIDA_KAP, "kart_harf": KART_HARF,
                   "sutun_max": SUTUN_MAX, "yazi_harf": YAZI_HARF, "tarih_harf": TARIH_HARF,
-                  "aciklama_harf": ACIKLAMA_HARF, "dosya_max": DOSYA_MAX, "oda_harf": ODA_HARF},
+                  "aciklama_harf": ACIKLAMA_HARF, "dosya_max": DOSYA_MAX, "oda_harf": ODA_HARF,
+                  "oda_ek_max": ODA_EK_MAX, "oda_ek_gun": ODA_EK_GUN},
     }
 
 
@@ -2618,6 +2784,7 @@ def bekci():
             if sayac % 10 == 0:
                 a = serit_bayat_temizle()
                 b = cop_kutusu_temizle()
+                oda_ek_temizle()
                 if a or b:
                     degisti()
 
@@ -3384,6 +3551,8 @@ class Isleyici(BaseHTTPRequestHandler):
             return self.cevap(200, {"ok": True, "surum": D["surum"]})
         if yol == "/api/akis":
             return self.akis()
+        if yol.startswith("/api/oda/ek/"):
+            return self.oda_ek_ver(yol.rsplit("/", 1)[1], "indir=1" in (urlparse(self.path).query or ""))
         if yol.startswith("/api/dosya/"):
             return self.dosya_ver(yol.rsplit("/", 1)[1], "indir=1" in (urlparse(self.path).query or ""))
         if yol.startswith("/api/tuval/gorsel/"):
@@ -3517,7 +3686,7 @@ class Isleyici(BaseHTTPRequestHandler):
         yol = dosya_yolu(did)
         if not os.path.exists(yol):
             return self.cevap(404, {"hata": "Dosya diskte yok"})
-        tur = GORUNTULENIR.get(os.path.splitext(d["ad"])[1].lower())
+        tur = goruntulenir_tur(d["ad"])
         self.send_response(200)
         self.send_header("Content-Type", tur or "application/octet-stream")
         self.send_header("Content-Length", str(os.path.getsize(yol)))
@@ -3529,6 +3698,67 @@ class Isleyici(BaseHTTPRequestHandler):
         self.end_headers()
         with open(yol, "rb") as f:
             shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def oda_ek_ver(self, eid, indir=False):
+        if not re.fullmatch(r"[0-9a-f]{10}", eid):
+            return self.cevap(404, {"hata": "yok"})
+        with kilit:
+            e = oda_ek_bul(eid)
+            e = dict(e) if e else None
+        if not e:
+            return self.cevap(404, {"hata": "Ek yok"})
+        yol = oda_ek_yolu(eid)
+        if e.get("silindi") or not os.path.exists(yol):
+            return self.cevap(410, {"hata": f"Bu ekin süresi doldu ({ODA_EK_GUN} gün); dosya silindi, kaydı sohbette duruyor"})
+        tur = goruntulenir_tur(e["ad"])
+        self.send_response(200)
+        self.send_header("Content-Type", tur or "application/octet-stream")
+        self.send_header("Content-Length", str(os.path.getsize(yol)))
+        self.send_header("Content-Disposition", f"{'inline' if tur and not indir else 'attachment'}; filename*=UTF-8''{quote(e['ad'])}")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "sandbox")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.end_headers()
+        with open(yol, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def oda_ek_al(self):
+        """POST /api/oda/ek?ad=..&kim=.., gövde = dosya. Dönen id, oda_yaz'da 'ekler' ile mesaja bağlanır."""
+        q = parse_qs(urlparse(self.path).query)
+        ilk = lambda a: (q.get(a) or [""])[0]
+        ad = "".join(c for c in os.path.basename(ilk("ad").replace("\\", "/")) if ord(c) >= 32).strip()[:150] or "dosya"
+        kim = " ".join(ilk("kim").split())[:30] or "?"
+        n = int(self.headers.get("Content-Length") or -1)
+        if n <= 0:
+            raise Hata("Dosya boş")
+        if n > DOSYA_MAX:
+            raise Hata(f"Dosya en çok {DOSYA_MAX // 1024 // 1024} MB olabilir")
+        with kilit:
+            oda_ek_yer_ac(n)
+        os.makedirs(ODA_EK_DIZIN, exist_ok=True)
+        eid = yeni_id()
+        parca = oda_ek_yolu(eid) + ".part"
+        try:
+            with open(parca, "wb") as f:
+                kalan = n
+                while kalan:
+                    p = self.rfile.read(min(1 << 20, kalan))
+                    if not p:
+                        raise Hata("Yükleme yarıda kesildi")
+                    f.write(p)
+                    kalan -= len(p)
+            os.replace(parca, oda_ek_yolu(eid))
+        except BaseException:
+            try:
+                os.remove(parca)
+            except OSError:
+                pass
+            raise
+        with kilit:
+            ODA_EK_BEKLEYEN[eid] = {"ad": ad, "boyut": n, "z": time.time(), "kim": kim}
+        return self.cevap(201, {"ok": True, "id": eid, "ad": ad, "boyut": n})
 
     def dosya_al(self):
         """POST /api/dosya?ad=..&kim=..&aciklama=..[&sutun=..], gövde = dosyanın kendisi."""
@@ -3716,6 +3946,18 @@ class Isleyici(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.cevap(400, {"hata": "İstek bozuk"})
             except OSError:   # gönderen yükleme sırasında bağlantıyı kopardı
+                self.close_connection = True
+                return
+        if yol == "/api/oda/ek":
+            try:
+                return self.oda_ek_al()
+            except Hata as h:
+                self.close_connection = True
+                return self.cevap(400, {"hata": str(h)})
+            except ValueError:
+                self.close_connection = True
+                return self.cevap(400, {"hata": "İstek bozuk"})
+            except OSError:
                 self.close_connection = True
                 return
         if yol == "/api/tuval/gorsel":

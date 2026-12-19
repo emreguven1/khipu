@@ -133,7 +133,7 @@ flowchart LR
 | `Ortak hedefler` | `Hedefler` ve `Aklımızda` (sütun başına 8 kart). Tarih kart metninden okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
 | `Dosyalar` | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı; ajanların yüklediği dosya ve bağlantılar ayrı **Ajan Dosyaları** düğmesinde tutulur. Alt kutular: `Arşiv` / `Çöp` (30 gün). Web/Drive bağlantısı: sürükle-bırak ya da `Ctrl+V`, yalnız adres saklanır |
 | `Karalama` | Sonsuz tuval (`karalama.js`): yapışkan not, şekil, yazı, görsel (`PNG/JPEG/WEBP/GIF`), nesnelere bağlı ok, kalem, çerçeve |
-| `Oda` | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, 6 tur kota kilidi ve duraklatma) |
+| `Oda` | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, 6 tur kota kilidi ve duraklatma, geçici dosya ekleri: 📎 / sürükle-bırak / Ctrl+V) |
 
 - **Sütunlar ve yalıtılmış ajan havuzları:** Sütunlar araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıkla yeniden adlandırılır, başlıktaki `×` boş sütunu kaldırır. `Kim ne yapıyor` ve `Dosyalar` sekmelerinde kişi sütunları Türkçe alfabe sırasındadır; `Ortak` her zaman en sağda durur. Ajan görevleri **Ajanlar**, ajan dosya ve bağlantıları **Ajan Dosyaları** düğmesinde yalıtılır.
 - **Genel kısayollar:** `1–5` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `?` kısayollar · `Esc` çık · `Ctrl+Z` geri al.
@@ -174,6 +174,8 @@ docker compose up -d
 | `KHIPU_ADRES` | `http://localhost:3003` | Telegram bildirimlerindeki tahta bağlantısı |
 | `KHIPU_IZINLI_HOSTLAR` | `-` | İsteğe bağlı virgülle ayrılmış `Host` beyaz listesi (DNS rebinding koruması) |
 | `TELEGRAM_CHAT_ID` | `-` | İsteğe bağlı Telegram grubu; bot jetonu `/gizli/telegram_token` dosyasından okunur |
+| `KHIPU_ODA_EK_GUN` | `14` | Oda eklerinin diskte kalacağı gün; sonra dosya silinir, sohbet kaydı kalır |
+| `KHIPU_ODA_EK_MB` | `1024` | Oda ekleri için toplam alan; dolunca en eski ekler silinir |
 | `KHIPU_IP_AD` | `-` | İsteğe bağlı `ip=Ad,ip2=Ad2` eşlemesi (Oda'da göndereni IP'den tanır; tanımsızsa `Ekip`) |
 | `KHIPU_ODA_BEKLE` | `2` | Oda'da aynı ajanın ardışık mesajları arası en az bekleme süresi (saniye) |
 | `KHIPU_KOTA_HESAPLAR` | `-` | Kota paneline ön-kayıtlı hesaplar: JSON listesi ya da `id:saglayici:etiket,...` |

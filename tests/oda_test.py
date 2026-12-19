@@ -407,3 +407,40 @@ if __name__ == "__main__":
     test_iki_ajan_kendi_kendine_sohbet()
     test_ajan_rehber_ve_kordon_mcp()
     print("Oda IP tanıma + varlık + çoklu @etiket + canlı köprü + otonom sohbet + rehber/Kordon testleri: hepsi geçti.")
+
+
+def test_oda_gecici_ekler():
+    """Oda ekleri Dosyalar'a girmez, her türü kabul eder, bir kez bağlanır, mesajla birlikte silinir."""
+    import urllib.error
+    with tempfile.TemporaryDirectory() as veri:
+        port = bos_port()
+        p = sunucu_baslat(veri, port, KHIPU_IP_AD="")
+        try:
+            def yukle(ad, bayt):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/oda/ek?ad={ad}&kim=Ali", data=bayt,
+                                             headers={"Content-Type": "application/octet-stream"})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return json.loads(r.read())["id"]
+            a = yukle("betik.py", b"print(1)\n")
+            b = yukle("paket.zip", b"PK\x03\x04" + b"0" * 64)
+            r = http_json(port, "/api/islem", {"tip": "oda_yaz", "tur": "insan", "metin": "", "ekler": [a, b]})
+            durum = http_json(port, "/api/durum")
+            m = durum["oda"][-1]
+            assert [e["ad"] for e in m["ekler"]] == ["betik.py", "paket.zip"], m
+            assert not durum["tahtalar"]["dosya"]["dosyalar"], "Oda eki Dosyalar'a girmemeli"
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/oda/ek/{a}") as y:
+                assert y.headers["Content-Type"].startswith("text/plain") and y.read() == b"print(1)\n"
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/oda/ek/{b}") as y:
+                assert "attachment" in y.headers["Content-Disposition"]
+            try:
+                http_json(port, "/api/islem", {"tip": "oda_yaz", "tur": "insan", "metin": "x", "ekler": [a]})
+                raise AssertionError("aynı ek ikinci kez bağlanmamalı")
+            except urllib.error.HTTPError as h:
+                assert h.code == 400
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/oda?bicim=metin") as y:
+                assert f"[ek:{a}]" in y.read().decode("utf-8")
+            http_json(port, "/api/islem", {"tip": "oda_sil", "id": r["id"]})
+            assert os.listdir(os.path.join(veri, "oda_ekler")) == []
+        finally:
+            p.kill()
+            p.wait()

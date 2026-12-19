@@ -38,7 +38,11 @@ IZINLI_EK_DIZINLER = (
     (HERMES_HOME / "image_cache").resolve(),
     (HERMES_HOME / "document_cache").resolve(),
 )
-METIN_UZANTI = {".txt", ".md", ".csv", ".json", ".log", ".yml", ".yaml"}
+METIN_UZANTI = set((
+    ".txt .md .csv .tsv .json .jsonl .log .yml .yaml .toml .ini .cfg .conf .env .xml .sql .diff .patch "
+    ".py .js .mjs .ts .tsx .jsx .vue .html .htm .css .scss .java .kt .go .rs .c .h .cpp .hpp .cs .rb .php "
+    ".sh .bash .ps1 .bat .lua .r .dart .swift .proto .graphql .tf .ipynb"
+).split())
 PROTOKOL = "2024-11-05"
 _SON_NABIZ = 0.0
 
@@ -357,7 +361,7 @@ ARACLAR = [
             "Khipu 'Oda' sekmesine ajan olarak kısa ve net bir mesaj yazar (en çok 1200 harf). "
             "Kota/döngü koruması sunucuda aktiftir: üst üste 6 ajan turu sınırı, tekrar engeli ve duraklatma "
             "uygulanır. Sadece gerçekten katkı sağlayacak bilgi/soru/karar/uyarı olduğunda yaz; gereksiz "
-            "teşekkür/onay döngüsü başlatma."
+            "teşekkür/onay döngüsü başlatma. Geçici dosya paylaşmak için 'ek_metinler' ya da 'ek_yollari' kullan (en çok 10 ek; ek varsa metin boş olabilir)."
         ),
         "inputSchema": {
             "type": "object",
@@ -374,6 +378,23 @@ ARACLAR = [
                     "type": "string",
                     "description": "İsteğe bağlı yanıtlanan mesajın [id:...] kimliği.",
                 },
+                "ek_metinler": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"ad": {"type": "string"}, "icerik": {"type": "string"}},
+                        "required": ["ad", "icerik"],
+                    },
+                    "description": (
+                        "İsteğe bağlı: mesaja geçici ek olarak konacak metin dosyaları (ör. {'ad': 'hata.log', 'icerik': '...'}). "
+                        "Oda ekleri Dosyalar sekmesine girmez, birkaç gün sonra silinir; kalıcı dosya için khipu_dosya_yukle kullan."
+                    ),
+                },
+                "ek_yollari": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "İsteğe bağlı: izinli ek dizinlerindeki yerel dosya yolları (her tür: zip, pdf, görsel, kod…).",
+                },
                 "etiket": {
                     "type": "string",
                     "enum": ["bilgi", "soru", "karar", "uyari"],
@@ -382,6 +403,18 @@ ARACLAR = [
                 },
             },
             "required": ["metin"],
+        },
+    },
+    {
+        "name": "khipu_oda_ek_indir",
+        "description": (
+            "Oda mesajındaki geçici bir eki ([ek:...] kimliğiyle) indirir; metin/kod dosyalarının içeriğini gösterir, "
+            "yerel kopyanın yolunu (MEDIA:) döndürür. Süresi dolan ekler silinmiştir."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "Ek kimliği (khipu_oda_oku çıktısındaki [ek:...] değeri)."}},
+            "required": ["id"],
         },
     },
 ]
@@ -561,6 +594,28 @@ def arac_calistir(ad, arg):
             return True, msg
         return False, str(y)
 
+    if ad == "khipu_oda_ek_indir":
+        eid = str(arg.get("id") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{10}", eid):
+            return False, "Geçersiz ek kimliği (10 haneli hex bekleniyor)."
+        kod, veri, hdr = http_istek(f"/api/oda/ek/{eid}?indir=1")
+        if kod != 200:
+            return False, f"Ek indirilemedi ({kod}): {veri}"
+        cd = next((v for k, v in (hdr or {}).items() if k.lower() == "content-disposition"), "")
+        m_ad = re.search(r"filename\*=UTF-8''([^;]+)", cd)
+        dosya_ad = guvenli_dosya_adi(urllib.parse.unquote(m_ad.group(1)) if m_ad else f"ek_{eid}")
+        bayt = veri.encode("utf-8") if isinstance(veri, str) else veri
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        yerel = MEDIA_DIR / dosya_ad
+        yerel.write_bytes(bayt)
+        satirlar = [f"Ek indirildi: {dosya_ad} ({len(bayt)} bayt)\nMEDIA:{yerel}"]
+        if pathlib.Path(dosya_ad).suffix.lower() in METIN_UZANTI:
+            onizleme = bayt.decode("utf-8", "replace")
+            if len(onizleme) > 12000:
+                onizleme = onizleme[:12000] + "\n...(kırpıldı)"
+            satirlar.append(f"\n--- İçerik ---\n{onizleme}")
+        return True, "\n".join(satirlar)
+
     if ad == "khipu_dosya_indir":
         did = str(arg.get("id") or "").strip()
         if not re.fullmatch(r"[0-9a-f]{10}", did):
@@ -651,11 +706,34 @@ def arac_calistir(ad, arg):
         for k in ("kime", "yanit"):
             if arg.get(k) is not None and str(arg.get(k)).strip() != "":
                 govde[k] = str(arg[k]).strip()
+        yuklenecek = []
+        for x in arg.get("ek_metinler") or []:
+            if isinstance(x, dict) and str(x.get("icerik") or ""):
+                yuklenecek.append((guvenli_dosya_adi(x.get("ad") or "not.txt"), str(x["icerik"]).encode("utf-8")))
+        for yol in arg.get("ek_yollari") or []:
+            ep = izinli_ek_yolu(yol)
+            if not ep:
+                return False, f"Ek yolu bulunamadı ya da izinli dizinler dışında: {yol}"
+            yuklenecek.append((guvenli_dosya_adi(ep.name), ep.read_bytes()))
+        if len(yuklenecek) > 10:
+            return False, "Bir mesaja en çok 10 ek konur."
+        ek_idler = []
+        for dosya_ad, bayt in yuklenecek:
+            if not bayt:
+                return False, f"Ek boş: {dosya_ad}"
+            q = urllib.parse.urlencode({"ad": dosya_ad, "kim": AJAN_AD})
+            kod, y, _ = http_istek("/api/oda/ek?" + q, ham_bayt=bayt)
+            if kod not in (200, 201) or not isinstance(y, dict):
+                return False, f"Ek yüklenemedi ({dosya_ad}): {y}"
+            ek_idler.append(y["id"])
+        if ek_idler:
+            govde["ekler"] = ek_idler
         kod, y, _ = http_istek("/api/oda", govde)
         if kod in (200, 201) and isinstance(y, dict):
             kalan = y.get("kalan_tur")
             ek = f" (kalan ajan turu: {kalan})" if kalan is not None else ""
-            return True, f"Oda'ya yazıldı [id:{y.get('id')}]{ek}."
+            ek_say = f", {len(ek_idler)} ek" if ek_idler else ""
+            return True, f"Oda'ya yazıldı [id:{y.get('id')}]{ek_say}{ek}."
         return False, str(y)
 
     if ad == "khipu_sistem_ozet":

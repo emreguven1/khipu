@@ -522,6 +522,28 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
 .oda-govde{font-size:15px;line-height:1.58;color:var(--yazi);white-space:pre-wrap;word-break:break-word}
 .oda-govde a{color:var(--arduvaz);text-decoration:underline;text-underline-offset:2px}
 .oda-govde .oda-mention{color:var(--arduvaz);font-weight:500}
+/* oda ekleri: geçici, tek satırlık küçük etiketler (önizleme yok, yer kaplamasın) */
+.oda-ekler{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:5px}
+.oda-ek{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:2px 4px 2px 6px;border:1px solid var(--cizgi);
+  border-radius:2px;background:var(--kagit);font-family:var(--mono);font-size:11.5px;line-height:18px;color:var(--yazi)}
+.oda-ek:hover{border-color:var(--cizgi-koyu)}
+.oda-ek .uz{font-size:9.5px;letter-spacing:.05em;color:var(--soluk2);text-transform:uppercase}
+.oda-ek a.ad{color:var(--yazi);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}
+.oda-ek a.ad:hover{text-decoration:underline;text-underline-offset:2px}
+.oda-ek .bo{color:var(--soluk2)}
+.oda-ek a.in,.oda-ek button{border:none;background:none;color:var(--soluk);cursor:pointer;text-decoration:none;font:inherit;padding:0 3px}
+.oda-ek a.in:hover{color:var(--arduvaz)}
+.oda-ek button:hover{color:var(--terra)}
+.oda-ek.gitti{color:var(--soluk2);border-style:dashed}
+.oda-ek.gitti .ad{text-decoration:line-through}
+.oda-ek.yukleniyor{color:var(--soluk);border-style:dashed}
+.oda-ek.yukleniyor .ad{max-width:200px}
+.oda-bekleyen{display:none;flex-wrap:wrap;gap:4px 6px}
+.oda-bekleyen.acik{display:flex}
+#oda-ek-btn{padding:11px 12px;border:1px solid var(--cizgi-koyu);background:var(--kagit);color:var(--soluk);border-radius:2px;
+  cursor:pointer;font-family:var(--mono);font-size:13px;line-height:1;flex:none}
+#oda-ek-btn:hover{border-color:var(--yazi);color:var(--yazi);background:#fff}
+#oda-ekran.surukle .oda-alt{outline:2px dashed var(--arduvaz);outline-offset:-6px;background:#EEF3F7}
 
 .oda-alt{border-top:1px solid var(--cizgi);background:var(--zemin);padding:12px 28px 16px}
 .oda-alt-ic{position:relative;max-width:860px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:8px}
@@ -697,6 +719,7 @@ let secili = null; // seçili okun id'si
 let acilacak = null; // yeni yüklenen dosya: açıklama kutusu kendiliğinden açılsın
 let odaYanit = null, odaSonSayi = 0, odaKuruldu = false, odaBen = {ad: "Ekip", tanindi: false, ip: "", harita: [], taninmayanlar: []};
 let odaIpPanelAcik = false, odaKimDuzenleId = null;
+let odaEkler = [];   // yazma kutusundaki ekler: {yerel, ad, boyut, id?, hata?, yuk: Promise}
 let odaMenu = {acik: false, bas: 0, son: 0, adaylar: [], idx: 0};
 let kotaAlindiMs = Date.now(), kotaAcik = false, kotaSabit = false, kotaKapatZ = null;
 let ajanAcik = false;
@@ -1793,9 +1816,69 @@ function odaDurumCiz() {
   }
 }
 
+function odaEkUz(ad) {
+  const m = /\.([A-Za-z0-9]{1,6})$/.exec(ad || "");
+  return m ? m[1] : "dosya";
+}
+function odaEkEtiketi(e, sil) {
+  const gitti = e.silindi, yuk = !e.id && !e.hata;
+  const kutu = el("span", {class: "oda-ek" + (gitti ? " gitti" : "") + (yuk ? " yukleniyor" : ""),
+    title: gitti ? `${e.ad} — süresi doldu, dosya silindi (kayıt duruyor)` : e.hata ? `${e.ad}: ${e.hata}` : e.ad},
+    el("span", {class: "uz", text: odaEkUz(e.ad)}));
+  if (e.id && !gitti) {
+    kutu.append(el("a", {class: "ad", href: "api/oda/ek/" + e.id, target: "_blank", rel: "noopener noreferrer", text: e.ad}),
+      el("span", {class: "bo", text: boyutYazi(e.boyut)}),
+      el("a", {class: "in", href: "api/oda/ek/" + e.id + "?indir=1", title: "İndir", text: "↓"}));
+  } else {
+    kutu.append(el("span", {class: "ad", text: e.ad}),
+      el("span", {class: "bo", text: gitti ? "süresi doldu" : e.hata ? "yüklenemedi" : "yükleniyor…"}));
+  }
+  if (sil) kutu.append(el("button", {type: "button", text: "×", title: "Eki çıkar", onclick: sil}));
+  return kutu;
+}
+function odaBekleyenCiz() {
+  const k = $("#oda-bekleyen");
+  if (!k) return;
+  k.classList.toggle("acik", odaEkler.length > 0);
+  k.replaceChildren(...odaEkler.map(e => odaEkEtiketi(e, () => { odaEkler = odaEkler.filter(x => x !== e); odaBekleyenCiz(); })));
+}
+function odaEkEkle(dosyalar) {
+  const max = (D && D.sinir && D.sinir.oda_ek_max) || 10, dmax = (D && D.sinir && D.sinir.dosya_max) || 50 * 1048576;
+  for (const f of dosyalar) {
+    if (odaEkler.length >= max) { bildir(`Bir mesaja en çok ${max} dosya eklenir`); break; }
+    if (!f.size) { bildir(`${f.name || "dosya"}: boş dosya (klasör eklenmez)`); continue; }
+    if (f.size > dmax) { bildir(`${f.name}: en çok ${Math.round(dmax / 1048576)} MB`); continue; }
+    const ad = f.name && f.name !== "image.png" ? f.name
+      : `ekran-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "").replace(/^(\d{8})/, "$1-")}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`;
+    const e = {ad, boyut: f.size};
+    e.yuk = fetch("api/oda/ek?" + new URLSearchParams({ad, kim: odaBen.ad || "Ekip"}),
+      {method: "POST", body: f, headers: {"Content-Type": "application/octet-stream"}})
+      .then(async r => {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.hata || "Yüklenemedi");
+        e.id = j.id;
+      })
+      .catch(h => { e.hata = h.message || "Sunucuya ulaşılamadı"; bildir(`${ad}: ${e.hata}`); })
+      .finally(odaBekleyenCiz);
+    odaEkler.push(e);
+  }
+  odaBekleyenCiz();
+}
+function odaEkSec() {
+  const inp = el("input", {type: "file", multiple: ""});
+  inp.onchange = () => odaEkEkle([...inp.files]);
+  inp.click();
+}
+
 function odaBoyutla(inp) {
   inp.style.height = "auto";
   inp.style.height = Math.min(132, Math.max(44, inp.scrollHeight)) + "px";
+}
+
+function odaOzet(m) {
+  const metin = (m.metin || "").replace(/\s+/g, " ");
+  const ek = (m.ekler || []).map(e => "📎 " + e.ad).join(" ");
+  return metin && ek ? metin + " " + ek : metin || ek;
 }
 
 function odaYanitCiz() {
@@ -1805,7 +1888,7 @@ function odaYanitCiz() {
   if (!ref) { odaYanit = null; bar.classList.remove("acik"); bar.replaceChildren(); return; }
   bar.classList.add("acik");
   bar.replaceChildren(
-    el("span", {text: `Yanıt: ${ref.kim} — ${ref.metin.replace(/\s+/g, " ").slice(0, 90)}`}),
+    el("span", {text: `Yanıt: ${ref.kim} — ${odaOzet(ref).slice(0, 90)}`}),
     el("button", {type: "button", text: "×", title: "İptal (Esc)", onclick: () => { odaYanit = null; odaYanitCiz(); }}));
 }
 
@@ -1824,7 +1907,15 @@ function odaKabukKur() {
   });
   const yolla = async () => {
     const metin = inp.value.trim();
-    if (!metin) return;
+    if (!metin && !odaEkler.length) return;
+    if (odaEkler.some(e => !e.id && !e.hata)) {
+      bildir("Ekler yükleniyor…");
+      await Promise.all(odaEkler.map(e => e.yuk));
+    }
+    if (odaEkler.some(e => e.hata)) return bildir("Yüklenemeyen eki × ile çıkar, sonra gönder");
+    const ekler = odaEkler.slice();
+    odaEkler = [];
+    odaBekleyenCiz();
     const yanit = odaYanit;
     const ref = yanit ? ((D && D.oda) || []).find(m => m.id === yanit) : null;
     inp.value = "";
@@ -1833,11 +1924,18 @@ function odaKabukKur() {
     odaYanit = null;
     odaYanitCiz();
     const govde = {tip: "oda_yaz", tur: "insan", metin, yanit};
+    if (ekler.length) govde.ekler = ekler.map(e => e.id);
     if (ref && !/@[A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30}/.test(metin)) govde.kime = ref.kim;
     const r = await gonder(govde);
-    if (!r) { inp.value = metin; odaBoyutla(inp); odaYanit = yanit; odaYanitCiz(); }
+    if (!r) { inp.value = metin; odaBoyutla(inp); odaYanit = yanit; odaYanitCiz(); odaEkler = ekler; odaBekleyenCiz(); }
   };
   inp.addEventListener("input", () => { odaBoyutla(inp); odaMenuGuncelle(); });
+  inp.addEventListener("paste", e => {   // ekran görüntüsü / kopyalanan dosya → ek
+    const fs = e.clipboardData ? [...e.clipboardData.files] : [];
+    if (!fs.length) return;
+    e.preventDefault();
+    odaEkEkle(fs);
+  });
   inp.addEventListener("click", odaMenuGuncelle);
   inp.addEventListener("blur", () => setTimeout(odaMenuKapat, 120));
   inp.addEventListener("keydown", e => {
@@ -1852,12 +1950,17 @@ function odaKabukKur() {
   });
   const alt = el("div", {class: "oda-alt"},
     el("div", {class: "oda-alt-ic"}, menu, dusBar, yanitBar,
+      el("div", {class: "oda-bekleyen", id: "oda-bekleyen"}),
       el("div", {class: "oda-yaz"},
+        el("button", {type: "button", id: "oda-ek-btn", text: "📎",
+          title: `Dosya ekle — her tür, en çok 50 MB. Sürükle-bırak ya da Ctrl+V de olur. Ekler geçicidir, Dosyalar'a girmez.`,
+          onclick: odaEkSec}),
         el("button", {type: "button", id: "oda-etiket-btn", title: "Ajan veya ekip üyesi etiketle (@)", text: "@",
           onpointerdown: e => { e.preventDefault(); odaEtiketTetikle(); }}),
         inp,
         el("button", {type: "button", id: "oda-gonder", class: "dugme", text: "Gönder", onclick: yolla}))));
   kap.replaceChildren(ustBar, akis, alt);
+  odaBekleyenCiz();
 }
 
 function odaCiz() {
@@ -1911,8 +2014,9 @@ function odaCiz() {
             }}),
             el("button", {type: "button", class: "sil", text: "×", title: "Sil", onclick: () => gonder({tip: "oda_sil", id: m.id})}))),
         kimBar,
-        ref ? el("div", {class: "oda-alinti", text: `↳ ${ref.kim}: ${ref.metin.replace(/\s+/g, " ").slice(0, 100)}`}) : null,
-        el("div", {class: "oda-govde"}, ...odaMetinParcalari(m.metin)));
+        ref ? el("div", {class: "oda-alinti", text: `↳ ${ref.kim}: ${odaOzet(ref).slice(0, 100)}`}) : null,
+        m.metin ? el("div", {class: "oda-govde"}, ...odaMetinParcalari(m.metin)) : null,
+        (m.ekler || []).length ? el("div", {class: "oda-ekler"}, ...m.ekler.map(e => odaEkEtiketi(e))) : null);
     }));
   }
   odaYanitCiz();
@@ -1983,7 +2087,16 @@ document.addEventListener("paste", e => {
 
 // işletim sisteminden dosya, tarayıcıdan bağlantı sürükle-bırak
 function dosyaSurukleniyor(e) { return e.dataTransfer && ([...e.dataTransfer.types].includes("Files") || baglantiSurukleniyor(e)); }
+function odaDosyaSurukleniyor(e) {
+  return aktif === "oda" && e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+}
 document.addEventListener("dragover", e => {
+  if (odaDosyaSurukleniyor(e)) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    $("#oda-ekran").classList.add("surukle");
+    return;
+  }
   if (!dosyaSurukleniyor(e)) return;
   e.preventDefault();
   tahtaEl.querySelectorAll(".dsutun.hedef").forEach(s => s.classList.remove("hedef"));
@@ -1991,8 +2104,16 @@ document.addEventListener("dragover", e => {
   e.dataTransfer.dropEffect = s ? "copy" : "none";
   if (s) s.classList.add("hedef");
 });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) { const o = $("#oda-ekran"); if (o) o.classList.remove("surukle"); } });
 document.addEventListener("dragleave", e => { if (!e.relatedTarget) tahtaEl.querySelectorAll(".dsutun.hedef").forEach(s => s.classList.remove("hedef")); });
 document.addEventListener("drop", e => {
+  if (odaDosyaSurukleniyor(e)) {
+    e.preventDefault();
+    $("#oda-ekran").classList.remove("surukle");
+    odaEkEkle([...e.dataTransfer.files]);
+    const g = $("#oda-gir"); if (g) g.focus();
+    return;
+  }
   if (!dosyaSurukleniyor(e)) return;
   e.preventDefault();
   tahtaEl.querySelectorAll(".dsutun.hedef").forEach(s => s.classList.remove("hedef"));

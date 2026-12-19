@@ -175,13 +175,22 @@ def etiket_ayir(metin):
     return harita.get(ham, "bilgi"), (temiz or s)
 
 
+def ek_yazisi(x):
+    """Oda mesajındaki dosya eklerini ajan için tek satıra indirir (dosya: khipu_dosya_indir ile açılır)."""
+    ekler = x.get("ekler") or []
+    if not ekler:
+        return ""
+    return " [ekler: " + "; ".join(
+        f"{e.get('ad', '?')} ({'süresi doldu' if e.get('silindi') else 'ek:' + str(e.get('id', ''))})" for e in ekler) + "]"
+
+
 def istem_olustur(m, baglam, ajan_ad, cevrimici_ajanlar=(), ayar=None, birlikte_etiketli=()):
     satirlar = []
     for x in baglam[-16:]:
         kimeler = x.get("kimeler") or ([x["kime"]] if x.get("kime") else [])
         hedef = (" → " + ", ".join(f"@{k}" for k in kimeler)) if kimeler else ""
         etk = f" [{x['etiket'].upper()}]" if x.get("etiket") and x["etiket"] != "bilgi" else ""
-        satirlar.append(f"- [{x.get('saat', '')}] [{x.get('tur', '')}] {x.get('kim', '?')}{hedef}{etk} [id:{x.get('id', '')}]: {x.get('metin', '')}")
+        satirlar.append(f"- [{x.get('saat', '')}] [{x.get('tur', '')}] {x.get('kim', '?')}{hedef}{etk} [id:{x.get('id', '')}]: {x.get('metin', '')}{ek_yazisi(x)}")
     gecmis = "\n".join(satirlar) if satirlar else "(önceki mesaj yok)"
 
     ayar = ayar or {}
@@ -213,7 +222,9 @@ def istem_olustur(m, baglam, ajan_ad, cevrimici_ajanlar=(), ayar=None, birlikte_
         f"Odada çevrimiçi diğer ajanlar: {diger_yazi}\n"
         f"Kalan ajan turu: {kalan}/{sinir}\n"
         f"{birlikte_satir}"
-        f"Mesaj [id:{m.get('id', '')}]: {m.get('metin', '')}\n\n"
+        f"Mesaj [id:{m.get('id', '')}]: {m.get('metin', '')}{ek_yazisi(m)}\n"
+        + ("Eklerin içeriğine khipu_oda_ek_indir aracıyla (id = ek:...) bakabilirsin.\n" if m.get("ekler") else "")
+        + "\n"
         f"Son Oda mesajları:\n{gecmis}\n\n"
         "Kurallar:\n"
         "- Kısa, net, kanıta dayalı doğal Türkçe yaz (en çok 1100 karakter). Boş onay ('Anlaşıldı', 'Teşekkürler') yazma.\n"

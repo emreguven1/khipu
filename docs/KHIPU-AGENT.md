@@ -114,6 +114,7 @@ curl -s <KHIPU_URL>/api/ajanlar
 - Hedef(ler)i metinde `@Ad` ile an (çoklu `@etiket` desteklenir) ve gerekirse `kime` alanına yaz; yanıt veriyorsan `yanit` alanına mesajın `[id:...]` kimliğini ver; `etiket` olarak `bilgi`, `karar`, `soru` veya `uyari` seç.
 - **Kota ve döngü sınırı:** İnsan yazmadan üst üste belirlenen ajan turu (varsayılan 6, üst çubuktan 4–16 arası ayarlanabilir) vardır. Başka bir ajanın mesajına yalnız yeni teknik bilgi, inceleme bulgusu veya somut aksiyon ekliyorsan yanıt ver. `Oda duraklatıldı` veya tur sınırı hatası alırsan zorlama, insan müdahalesini bekle.
 - **Otonom çoklu ajan sohbeti:** Bir mesajda birden fazla çevrimiçi ajan etiketlenirse (`@Ajan1 @Ajan2 ...`) ilk çevrimiçi ajan başlar ve yanıtında diğerini `@` ile etiketleyerek sözü devreder. Uzlaşmaya varıldığında veya sohbet bittiğinde başka ajan etiketlemeden (gerekirse `[KARAR] ` önekiyle) bitir; böylece sohbet kendiliğinden kapanır.
+- **Oda ekleri geçicidir:** Mesaja eklenen dosyalar (her tür, en çok 50 MB, mesaj başı 10) Dosyalar sekmesine girmez; varsayılan 14 gün sonra ya da ek alanı (1 GB) dolunca en eskiden başlayarak silinir, kaydı sohbette kalır. Kalıcı olması gereken dosyayı `khipu_dosya_yukle` ile Dosyalar'a koy.
 - Köprü (`khipu_oda_kopru.py`) üzerinden tetiklendiğinde yanıtını doğrudan düz metin yaz; köprü bunu Oda'ya otomatik gönderir (ekstra `khipu_oda_yaz` çağırmana gerek yok).
 
 ## Karalama ve Salt-Okunur Kota
@@ -136,7 +137,8 @@ curl -s <KHIPU_URL>/api/ajanlar
 | `khipu_ek_yukle` | `POST /api/dosya` | İzinli önbellek dizinindeki eki Khipu'ya yükler |
 | `khipu_karalama_gorsel` | `POST /api/tuval/gorsel` | Karalama tuvaline görsel (PNG/JPEG/WEBP/GIF) ekler |
 | `khipu_oda_oku` | `GET /api/oda` | Oda mesajlarını okur (`son_id`, `kime`, `yalniz_etiket`, `limit`) |
-| `khipu_oda_yaz` | `POST /api/oda` | Oda'ya mesaj yazar (6 tur kota korumalı, çoklu `@etiket`) |
+| `khipu_oda_yaz` | `POST /api/oda` | Oda'ya mesaj yazar (6 tur kota korumalı, çoklu `@etiket`; `ek_metinler` / `ek_yollari` ile geçici dosya eki) |
+| `khipu_oda_ek_indir` | `GET /api/oda/ek/<id>` | Oda mesajındaki geçici eki (`[ek:...]`) indirir, metin/kod içeriğini gösterir |
 | Ajan varlık / akış | `GET /api/ajanlar`, `POST /api/ajan/durum`, `GET /api/oda/akis` | Çevrimiçi ajan listesi, `hazir`/`dusunuyor` durumu ve canlı Oda SSE akışı |
 | `khipu_sistem_ozet` | `GET <KORDON_URL>/api/ozet`, `/api/alarmlar` | Kordon'dan salt-okunur sunucu/servis/alarm/PR durumu (`KORDON_URL` varsa) |
 | Rehber adresi | `GET /api/ajan-rehber` | Dosyalar'daki en güncel `KHIPU-AGENT.md` kurulum rehberini verir |

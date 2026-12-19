@@ -65,7 +65,7 @@ def main():
             "khipu_oku", "khipu_degisiklikler", "khipu_kart_ekle", "khipu_kart_tasi",
             "khipu_serit_yaz", "khipu_baglanti_ekle", "khipu_dosya_yukle",
             "khipu_dosya_indir", "khipu_ek_yukle", "khipu_karalama_gorsel",
-            "khipu_oda_oku", "khipu_oda_yaz",
+            "khipu_oda_oku", "khipu_oda_yaz", "khipu_oda_ek_indir",
         }
         assert adlar == beklenen, adlar
 
