@@ -40,7 +40,7 @@ ODA_DOSYA = os.path.join(VERI, "oda.jsonl")
 ODA_MAX = 2000
 ODA_EKRAN = 80
 ODA_HARF = 1200
-ODA_AJAN_TUR_MAX = 6
+ODA_AJAN_TUR_MAX = 4
 def _float_env(ad, varsayilan):
     ham = os.environ.get(ad)
     if ham is None or not str(ham).strip():
@@ -52,6 +52,7 @@ def _float_env(ad, varsayilan):
 
 
 ODA_AJAN_BEKLE = _float_env("KHIPU_ODA_BEKLE", 2.0)
+ODA_AJAN_HARF = int(_float_env("KHIPU_ODA_AJAN_HARF", 700))   # ajan mesajı kısa olsun (insan: ODA_HARF)
 ODA_AJAN_ZAMAN_ASIMI = int(_float_env("KHIPU_AJAN_ZAMAN_ASIMI", 90))
 ODA_SSE_MAX = 32
 ODA_ETIKETLER = ("bilgi", "soru", "karar", "uyari")
@@ -257,7 +258,8 @@ OLAYLAR = []          # arka plan değişiklik günlüğü (UI'da gösterilmez; 
 _OLAY_YAZILAN = 0
 ODA = []              # 5. sekme: ekip + ajan ortak konuşma odası (kota korumalı)
 _ODA_SON_ZAMAN = {}   # katla(kim) -> (epoch, metin): spam / tekrar koruması
-_ODA_ETIKET_RX = re.compile(r"(?:^|[\s(])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30})")
+# @etiket: önünde boşluk ya da markdown işareti (**@Ad**, _@Ad_, (@Ad), "@Ad") olabilir; `@Ad` (kod) etiket sayılmaz
+_ODA_ETIKET_RX = re.compile(r"""(?:^|[\s(\[*_~"'“‘>])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{1,29}[A-Za-z0-9ÇĞİÖŞÜçğıöşü])""")
 
 
 def ip_norm(ip):
@@ -1128,6 +1130,8 @@ def oda_mesaj_ekle(o):
         raise Hata("Mesaj boş olamaz")
     if len(metin) > ODA_HARF:
         raise Hata(f"Mesaj en çok {ODA_HARF} harf olabilir ({len(metin)} yazıldı)")
+    if tur == "ajan" and len(metin) > ODA_AJAN_HARF:
+        raise Hata(f"Ajan mesajı en çok {ODA_AJAN_HARF} harf olabilir ({len(metin)} yazıldı); kısalt, ayrıntıyı dosya ekine koy")
     yanit = str(o.get("yanit") or "").strip() or None
     ref_m = next((m for m in ODA if m["id"] == yanit), None) if yanit else None
     if yanit and not ref_m:

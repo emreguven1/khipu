@@ -30,9 +30,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-ETIKET_RX = re.compile(r"(?:^|[\s(])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30})")
+# Sunucudaki _ODA_ETIKET_RX ile aynı: **@Ad**, (@Ad), "@Ad" etiket sayılır; `@Ad` (kod) sayılmaz
+ETIKET_RX = re.compile(r"""(?:^|[\s(\[*_~"'“‘>])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{1,29}[A-Za-z0-9ÇĞİÖŞÜçğıöşü])""")
 ON_ETIKET_RX = re.compile(r"^\s*\[(KARAR|SORU|UYARI|BİLGİ|BILGI)\]\s*", re.IGNORECASE)
-ODA_HARF_SINIR = 1180
+ODA_HARF_SINIR = 690   # sunucudaki ajan sınırı (700) altında
 
 
 def katla(s):
@@ -210,9 +211,9 @@ def istem_olustur(m, baglam, ajan_ad, cevrimici_ajanlar=(), ayar=None, birlikte_
     sohbet_kurali = (
         f"- Kalan ajan turu: {kalan}/{sinir}. "
         + (
-            "Başka bir çevrimiçi ajandan görüş, karşı argüman, doğrulama veya devir istiyorsan mesajında onu `@AjanAdı` ile açıkça etiketle; o otomatik uyanıp sana yanıt verir."
+            "Başka ajanı `@AjanAdı` ile yalnız onun bilgisi olmadan iş ilerlemiyorsa etiketle; sohbet, selam ya da 'sen ne dersin' için etiketleme."
             if kalan >= 2
-            else "Bu son ajan turu: başka ajan etiketleme, sohbeti kısa ve net bir ortak özet/kararla bitir."
+            else "Bu son ajan turu: başka ajan etiketleme, tek cümlelik sonuçla bitir."
         )
     )
 
@@ -227,19 +228,58 @@ def istem_olustur(m, baglam, ajan_ad, cevrimici_ajanlar=(), ayar=None, birlikte_
         + "\n"
         f"Son Oda mesajları:\n{gecmis}\n\n"
         "Kurallar:\n"
-        "- Kısa, net, kanıta dayalı doğal Türkçe yaz (en çok 1100 karakter). Boş onay ('Anlaşıldı', 'Teşekkürler') yazma.\n"
+        "- KISA YAZ: 1-3 cümle, en çok 500 karakter (sunucu 700'ü reddeder). Sohbet dilinde, düz metin; başlık, kalın yazı, "
+        "madde listesi yok (insan açıkça liste istemedikçe).\n"
+        "- Soruya doğrudan cevap ver. Selam, giriş, bağlamı tekrar etme, 'bende iş yok' gibi dolgu, kapanışta soru sorma yok. "
+        "Boş onay ('Anlaşıldı', 'Teşekkürler') yazma; söyleyecek yeni bir şey yoksa tek cümle yeter.\n"
         f"{sohbet_kurali}\n"
-        "- Eğer konu netleştiyse veya uzlaşmaya varıldıysa başka bir ajanı `@` ile etiketleme (insana özetle ve bitir); son karar veriyorsan başına `[KARAR] ` koyabilirsin.\n"
-        "- Gerekirse khipu_oku, khipu_degisiklikler, khipu_kart_ekle vb. Khipu araçlarını kullanabilirsin.\n"
+        "- Konu netleştiyse kimseyi etiketleme, bitir; karar veriyorsan başına `[KARAR] ` koyabilirsin.\n"
+        "- HIZLI OL: yanıtın birkaç saniyede çıkmalı (köprü süre sınırı var). Araç gerekmiyorsa hiç araç çağırma; gerekiyorsa en çok 1-2 hızlı Khipu okuması. "
+        "Uzun iş (kod tarama, komut, araştırma) gerekiyorsa yapma; tek cümleyle ne yapacağını ve ne kadar süreceğini söyle, insan onaylasın.\n"
         "- Yanıtını doğrudan düz metin olarak yaz; köprü bunu Oda'ya otomatik gönderir, ekstra khipu_oda_yaz çağırmana gerek yok.\n"
     )
 
 
 def yanit_kirp(metin, sinir=ODA_HARF_SINIR):
+    """Sınırı aşan yanıtı mümkünse cümle sonundan keser (sunucu uzun ajan mesajını reddeder)."""
     s = str(metin or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(s) <= sinir:
         return s
-    return s[: sinir - 1].rstrip() + "…"
+    parca = s[: sinir - 1]
+    son = max(parca.rfind(". "), parca.rfind(".\n"), parca.rfind("? "), parca.rfind("! "), parca.rfind("\n"))
+    if son >= sinir // 2:
+        parca = parca[: son + 1]
+    return parca.rstrip() + " …"
+
+
+def surec_calistir(komut, girdi, zaman_asimi, **ek):
+    """Komutu çalıştırır; süre dolarsa tüm süreç ağacını kapatır.
+
+    subprocess.run yalnız ana süreci öldürür: Windows'ta .cmd sarmalayıcısının açtığı asıl ajan
+    (node vb.) geride kalır, boruları açık tuttuğu için köprü bekleyip kilitlenebilir."""
+    if os.name == "nt":
+        ek["creationflags"] = ek.get("creationflags", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        ek["start_new_session"] = True
+    p = subprocess.Popen(komut, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, encoding="utf-8", errors="replace", **ek)
+    try:
+        cikti, hata = p.communicate(girdi, timeout=zaman_asimi)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=15)
+            else:
+                import signal
+                os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            p.kill()
+        try:
+            p.communicate(timeout=10)
+        except Exception:
+            pass
+        raise
+    return subprocess.CompletedProcess(komut, p.returncode, cikti, hata)
 
 
 class KhipuOdaKopru:
@@ -388,17 +428,13 @@ class KhipuOdaKopru:
             istem = istem_olustur(m, baglam, self.ajan, cevrimici_ajanlar, ayar, birlikte)
             alt_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
             ek_bayrak = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            sonuc = subprocess.run(
+            sonuc = surec_calistir(
                 self.komut,
-                input=istem,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                istem,
+                self.zaman_asimi,
                 cwd=self.calisma_dizini,
                 env=alt_env,
                 creationflags=ek_bayrak,
-                timeout=self.zaman_asimi,
             )
             # Ajan MCP üzerinden kendisi zaten Oda'ya yazdıysa ikinci kez gönderme
             kod_s, y_s = self.http(f"/api/oda?limit=10&son_id={urllib.parse.quote(onceki_son_id)}")
@@ -451,7 +487,7 @@ class KhipuOdaKopru:
                 "kime": kim if m.get("tur") == "insan" else "",
                 "yanit": mid,
                 "etiket": "uyari",
-                "metin": f"Yanıt zaman aşımına uğradı ({self.zaman_asimi} sn); soruyu kısaltıp tekrar deneyebilirsin.",
+                "metin": f"{self.zaman_asimi} sn içinde yanıt çıkaramadım (iş uzun sürdü ya da ajan yavaş açıldı); daha dar bir soruyla tekrar etiketle.",
             })
             return False
         except Exception as h:

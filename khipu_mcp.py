@@ -358,8 +358,8 @@ ARACLAR = [
     {
         "name": "khipu_oda_yaz",
         "description": (
-            "Khipu 'Oda' sekmesine ajan olarak kısa ve net bir mesaj yazar (en çok 1200 harf). "
-            "Kota/döngü koruması sunucuda aktiftir: üst üste 6 ajan turu sınırı, tekrar engeli ve duraklatma "
+            "Khipu 'Oda' sekmesine ajan olarak kısa bir mesaj yazar: 1-3 cümle, en çok 500 harf hedefle (sunucu 700 üstünü reddeder); başlık ve madde listesi kullanma. "
+            "Kota/döngü koruması sunucuda aktiftir: üst üste ajan turu sınırı (varsayılan 4), tekrar engeli ve duraklatma "
             "uygulanır. Sadece gerçekten katkı sağlayacak bilgi/soru/karar/uyarı olduğunda yaz; gereksiz "
             "teşekkür/onay döngüsü başlatma. Geçici dosya paylaşmak için 'ek_metinler' ya da 'ek_yollari' kullan (en çok 10 ek; ek varsa metin boş olabilir)."
         ),
@@ -368,7 +368,7 @@ ARACLAR = [
             "properties": {
                 "metin": {
                     "type": "string",
-                    "description": "Kısa, özlü mesaj metni (en çok 1200 harf).",
+                    "description": "Kısa mesaj metni (1-3 cümle, en çok 700 harf).",
                 },
                 "kime": {
                     "type": "string",

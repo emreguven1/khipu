@@ -1545,7 +1545,7 @@ function aciklamaDuzenle(dEl) {
 /* ---------- oda: tam ekran, sade ekip + ajan sohbeti ---------- */
 function odaMetinParcalari(metin) {
   const parcalar = [];
-  const rx = /(https?:\/\/[^\s<>"']+)|((?:^|[\s(])@[A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{2,30})/g;
+  const rx = /(https?:\/\/[^\s<>"']+)|((?:^|[\s(\[*_~"'“‘>])@[A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{1,29}[A-Za-z0-9ÇĞİÖŞÜçğıöşü])/g;
   let son = 0, m;
   while ((m = rx.exec(metin)) !== null) {
     if (m.index > son) parcalar.push(document.createTextNode(metin.slice(son, m.index)));

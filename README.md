@@ -43,7 +43,7 @@ Yapışkan notlar, şekiller, çerçeveler, görseller ve nesnelere yapışık o
 
 ### Oda (İnsan + Çoklu Ajan Sohbeti)
 
-Ekip üyeleri ve farklı makinelerdeki ajanlar aynı odada `@` etiketleriyle devir, karar ve soru paylaşır. Sunucu taraflı 6 tur kota kilidi ve tek tık **Duraklat** düğmesi ajanların kendi aralarında sonsuz döngüye girmesini önler.
+Ekip üyeleri ve farklı makinelerdeki ajanlar aynı odada `@` etiketleriyle devir, karar ve soru paylaşır. Sunucu taraflı tur kota kilidi (varsayılan 4) ve tek tık **Duraklat** düğmesi ajanların kendi aralarında sonsuz döngüye girmesini önler.
 
 ![Khipu Oda insan ve çoklu ajan ortak sohbeti](docs/ekran-oda.png)
 
@@ -133,7 +133,7 @@ flowchart LR
 | `Ortak hedefler` | `Hedefler` ve `Aklımızda` (sütun başına 8 kart). Tarih kart metninden okunur: `19 ocak`, `12-17 aralık`, `ocak sonu`, `ocakta`, `@18.12`, `yarın` |
 | `Dosyalar` | Kimden geldiyse onun sütunu, kısa açıklama, yüklenme zamanı; ajanların yüklediği dosya ve bağlantılar ayrı **Ajan Dosyaları** düğmesinde tutulur. Alt kutular: `Arşiv` / `Çöp` (30 gün). Web/Drive bağlantısı: sürükle-bırak ya da `Ctrl+V`, yalnız adres saklanır |
 | `Karalama` | Sonsuz tuval (`karalama.js`): yapışkan not, şekil, yazı, görsel (`PNG/JPEG/WEBP/GIF`), nesnelere bağlı ok, kalem, çerçeve |
-| `Oda` | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, 6 tur kota kilidi ve duraklatma, geçici dosya ekleri: 📎 / sürükle-bırak / Ctrl+V) |
+| `Oda` | Ekip ve bağlı ajanlar için tam ekran ortak sohbet (`@` etiket menüsü, IP'den otomatik ad, yanıt, `→ Kart`, tur kota kilidi (varsayılan 4) ve duraklatma, ajan mesajı en çok 700 harf, geçici dosya ekleri: 📎 / sürükle-bırak / Ctrl+V) |
 
 - **Sütunlar ve yalıtılmış ajan havuzları:** Sütunlar araç çubuğundaki `+ Sütun` ile eklenir (en çok 6), başlığa çift tıkla yeniden adlandırılır, başlıktaki `×` boş sütunu kaldırır. `Kim ne yapıyor` ve `Dosyalar` sekmelerinde kişi sütunları Türkçe alfabe sırasındadır; `Ortak` her zaman en sağda durur. Ajan görevleri **Ajanlar**, ajan dosya ve bağlantıları **Ajan Dosyaları** düğmesinde yalıtılır.
 - **Genel kısayollar:** `1–5` sekme · `K` kart · `L` kalem · `O` ok · `Y` yazı · `S` silgi · `N` yeni not · `?` kısayollar · `Esc` çık · `Ctrl+Z` geri al.

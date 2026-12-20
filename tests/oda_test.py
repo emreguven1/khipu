@@ -444,3 +444,47 @@ def test_oda_gecici_ekler():
         finally:
             p.kill()
             p.wait()
+
+
+def test_markdown_etiket_ve_kisa_yanit():
+    """**@Ad** gibi biçimli etiketler tanınır, `@Ad` (kod) tanınmaz; uzun yanıt cümle sonundan kesilir."""
+    m = {"kim": "Ali-Ajan", "tur": "ajan", "metin": "**@Ayşe-Ajan** ve (@Hermes) bakın; `@Can-Ajan` örnektir"}
+    hedef = khipu_oda_kopru.mesaj_hedefleri(m)
+    assert hedef == {khipu_oda_kopru.etiket_norm("Ayşe-Ajan"), "hermes"}, hedef
+    assert khipu_oda_kopru.mesaj_bana_mi(m, "Ayşe-Ajan")
+    assert not khipu_oda_kopru.mesaj_bana_mi(m, "Can-Ajan")
+    uzun = "Bu birinci cümle. " * 60
+    k = khipu_oda_kopru.yanit_kirp(uzun)
+    assert len(k) <= khipu_oda_kopru.ODA_HARF_SINIR + 2 and k.endswith(". …"), k[-20:]
+
+
+def test_ajan_mesaji_uzunluk_siniri():
+    import urllib.error
+    with tempfile.TemporaryDirectory() as veri:
+        port = bos_port()
+        p = sunucu_baslat(veri, port)
+        try:
+            http_json(port, "/api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "kısa yanıt"})
+            try:
+                http_json(port, "/api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "x" * 701})
+                raise AssertionError("701 harflik ajan mesajı reddedilmeliydi")
+            except urllib.error.HTTPError as h:
+                assert h.code == 400 and "700" in json.loads(h.read())["hata"]
+            # insan için sınır değişmedi
+            http_json(port, "/api/islem", {"tip": "oda_yaz", "tur": "insan", "metin": "y" * 1000})
+        finally:
+            p.kill()
+            p.wait()
+
+
+def test_zaman_asiminda_surec_agaci_kapanir():
+    """Süre dolunca torun süreç de kapanmalı; yoksa açık kalan borular köprüyü kilitler."""
+    torun = "import time; time.sleep(30)"
+    cocuk = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{torun!r}]); time.sleep(30)"
+    bas = time.time()
+    try:
+        khipu_oda_kopru.surec_calistir([sys.executable, "-c", cocuk], "", 2)
+        raise AssertionError("zaman aşımı bekleniyordu")
+    except subprocess.TimeoutExpired:
+        pass
+    assert time.time() - bas < 15, f"köprü {time.time() - bas:.1f} sn takıldı"
