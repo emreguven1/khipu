@@ -211,7 +211,12 @@ class Persona:
             self.ux.append(mesaj)
 
     def foto(self, sayfa, ad):
-        sayfa.screenshot(path=os.path.join(self.cikti, f"{self.ad}-{ad}.png"))
+        # Ekran görüntüsü belge içindir, işlev testi değil. Playwright web yazı tiplerinin (Google Fonts)
+        # yüklenmesini bekler; ağ yavaşsa 5 sn varsayılan süre dolup persona yanlışlıkla "kaldı" oluyordu.
+        try:
+            sayfa.screenshot(path=os.path.join(self.cikti, f"{self.ad}-{ad}.png"), timeout=20000, animations="disabled")
+        except Exception as h:   # noqa: BLE001
+            self.gozlem(f"ekran görüntüsü alınamadı ({ad}): {str(h).splitlines()[0][:120]}")
 
     # --- tarayıcı
     def sayfa(self, **ayar):
@@ -1682,7 +1687,12 @@ class Oda(Persona):
         self.kontrol("Hermes" in menu_txt and "Ali" in menu_txt and "Ayşe" in menu_txt,
                      f"@ menüsü katılımcıları eksik: {menu_txt!r}")
         s.keyboard.type("her")
-        self.kontrol(self.bekle(lambda: menu.locator(".oda-etiket-oge").count() == 1), "@her süzmesi çalışmadı")
+        # "her" hem varsayılan ajanı hem @herkes'i bulur (herkes sonradan eklendi); başı eşleşen ajan önce gelir
+        self.kontrol(self.bekle(lambda: menu.locator(".oda-etiket-oge").count() == 2), "@her süzmesi çalışmadı")
+        self.kontrol(menu.locator(".oda-etiket-oge").first.inner_text().startswith("@Hermes"),
+                     f"@her süzmesinde ilk aday Hermes değil: {menu.inner_text()!r}")
+        s.keyboard.type("m")
+        self.kontrol(self.bekle(lambda: menu.locator(".oda-etiket-oge").count() == 1), "@herm süzmesi tek adaya inmedi")
         s.keyboard.press("Enter")
         self.kontrol(not menu.is_visible(), "@ seçimi sonrası menü kapanmadı")
         self.kontrol(gir.input_value() == "@Hermes ", f"@ seçimi yanlış eklendi: {gir.input_value()!r}")
@@ -1696,8 +1706,8 @@ class Oda(Persona):
                      "@Hermes metin içinde vurgulanmadı")
 
         # 3) Ajan yanıtı (/api/oda) + canlı SSE + Yanıtla + insan mesajıyla sayaç sıfırlama
-        kod, aj, _ = sv.api("api/oda", {
-            "kim": "Hermes", "tur": "ajan", "kime": "Ayşe", "etiket": "karar",
+        kod, aj, _ = sv.api("api/oda", {   # kaynak=kopru: köprünün otomatik yanıtı gibi (tur sayar)
+            "kim": "Hermes", "tur": "ajan", "kaynak": "kopru", "kime": "Ayşe", "etiket": "karar",
             "metin": "Şema onaylandı 25 ocak https://example.com/sema",
         })
         self.kontrol(kod == 201 and aj.get("ajan_zincir") == 1, f"ajan Oda mesajı başarısız: {kod} {aj}")
@@ -1705,7 +1715,7 @@ class Oda(Persona):
         aj_msj.wait_for()
         self.kontrol(aj_msj.locator(".oda-etk.karar", has_text="Karar").count() == 1, "Karar etiketi görünmüyor")
         self.kontrol(aj_msj.locator("a[href='https://example.com/sema']").count() == 1, "Oda linki tıklanabilir değil")
-        self.kontrol("1/6" in s.locator("#oda-tur").inner_text(), f"ajan tur sayacı 1/6 değil: {s.locator('#oda-tur').inner_text()}")
+        self.kontrol(self.bekle(lambda: "1/4" in s.locator("#oda-tur").inner_text()), f"ajan tur sayacı 1/4 değil: {s.locator('#oda-tur').inner_text()}")
 
         aj_msj.hover()
         aj_msj.locator(".oda-aks button", has_text="Yanıtla").click()
@@ -1714,7 +1724,7 @@ class Oda(Persona):
         s.locator("#oda-gonder").click()
         self.kontrol(self.bekle(lambda: s.locator(".oda-alinti", has_text="Hermes").count() == 1),
                      "yanıt alıntısı ekranda görünmüyor")
-        self.kontrol(self.bekle(lambda: "0/6" in s.locator("#oda-tur").inner_text()),
+        self.kontrol(self.bekle(lambda: "0/4" in s.locator("#oda-tur").inner_text()),
                      "insan mesajı ajan tur sayacını sıfırlamadı")
         self.foto(s, "02-sohbet")
 
@@ -1725,6 +1735,8 @@ class Oda(Persona):
         self.kontrol(s.locator("#oda-tur.durdu").count() == 1, "duraklatma uyarısı #oda-tur'da görünmüyor")
         self.kontrol(s.locator("#sekmeler .sekme", has_text="Oda").locator(".rozet.kritik").count() == 1,
                      "duraklatılınca Oda sekmesinde ! rozeti çıkmadı")
+        self.kontrol(self.bekle(lambda: s.locator("#oda-kilit-bar.acik", has_text="duraklatıldı").is_visible()),
+                     "duraklatılınca yazma kutusunun üstünde tek bilgi satırı çıkmadı")
         kod_eng, j_eng, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "Duraklatılmışken gitmemeli"})
         self.kontrol(kod_eng == 400 and "duraklatıldı" in str(j_eng).lower(),
                      f"duraklatılmışken ajan engellenmedi: {kod_eng} {j_eng}")
@@ -1735,16 +1747,21 @@ class Oda(Persona):
         self.kontrol(s.locator("#sekmeler .sekme", has_text="Oda").locator(".rozet.kritik").count() == 0,
                      "devam ettirilince ! rozeti kalkmadı")
 
-        # 6 ardışık ajan mesajı -> kota kilidi -> Devam ettir ile aç
-        for i in range(1, 7):
-            k_i, _, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "metin": f"Kota turu {i}"})
+        # 4 ardışık otomatik ajan mesajı -> tur kilidi -> tek bilgi satırı -> Devam ettir ile aç
+        for i in range(1, 5):
+            k_i, _, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "kaynak": "kopru", "metin": f"Kota turu {i}"})
             self.kontrol(k_i == 201, f"kota turu {i} beklenmedik hata: {k_i}")
-        self.kontrol(self.bekle(lambda: "6/6" in (s.locator("#oda-tur").text_content() or "") and "Devam ettir" in (dur.text_content() or "")),
-                     "6 ajan turunda kota kilidi UI'da görünmedi")
-        k_7, j_7, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "7. tur engellenmeli"})
-        self.kontrol(k_7 == 400 and "kota" in str(j_7).lower(), f"7. ajan turu engellenmedi: {k_7} {j_7}")
-        dur.click()
-        self.kontrol(self.bekle(lambda: "0/6" in s.locator("#oda-tur").inner_text()), "Devam ettir kota sayacını sıfırlamadı")
+        self.kontrol(self.bekle(lambda: "4/4" in (s.locator("#oda-tur").text_content() or "") and "Devam ettir" in (dur.text_content() or "")),
+                     "4 ajan turunda tur kilidi UI'da görünmedi")
+        kilit_bar = s.locator("#oda-kilit-bar.acik")
+        self.kontrol(self.bekle(lambda: kilit_bar.is_visible() and "üst üste 4" in kilit_bar.inner_text()),
+                     "tur kilidinde yazma kutusunun üstünde bilgi satırı çıkmadı")
+        k_7, j_7, _ = sv.api("api/oda", {"kim": "Hermes", "tur": "ajan", "kaynak": "kopru", "metin": "5. tur engellenmeli"})
+        self.kontrol(k_7 == 400 and j_7.get("kod") == "tur_kilidi", f"5. ajan turu engellenmedi: {k_7} {j_7}")
+        self.foto(s, "03b-tur-kilidi")
+        kilit_bar.locator("button", has_text="Devam ettir").click()
+        self.kontrol(self.bekle(lambda: "0/4" in s.locator("#oda-tur").inner_text()), "Devam ettir kota sayacını sıfırlamadı")
+        self.kontrol(self.bekle(lambda: not s.locator("#oda-kilit-bar").is_visible()), "kilit açılınca bilgi satırı kalkmadı")
 
         # 5) → Kart: Oda mesajını Ajanlar havuzuna kart yap (ayrı sütun açmaz)
         aj_msj = s.locator(f".oda-msj[data-oid='{aj['id']}']")

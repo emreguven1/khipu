@@ -14,6 +14,10 @@ Ortam değişkenleri:
   KHIPU_KOPRU_ZAMAN_ASIMI  Komut zaman aşımı saniye (varsayılan: 180)
   KHIPU_KOPRU_DURUM_DOSYA  Son işlenen mesaj ID dosyası
   KHIPU_KOPRU_NABIZ        Varlık nabız aralığı sn (varsayılan: 30)
+  KHIPU_KOPRU_ESKI_DK      Bağlantı kopukken kaçırılan mesajlardan bundan eski olanlara yanıt verilmez (varsayılan: 30)
+
+Çalıştırılan ajan komutuna KHIPU_KOPRU_TETIK=<mesaj id> ortam değişkeni verilir; Khipu MCP sunucusu
+bunu görünce yazımlarını "köprü (otomatik)" diye işaretler, böylece tur kilidi doğru sayar.
 """
 import argparse
 import json
@@ -33,7 +37,9 @@ import urllib.request
 # Sunucudaki _ODA_ETIKET_RX ile aynı: **@Ad**, (@Ad), "@Ad" etiket sayılır; `@Ad` (kod) sayılmaz
 ETIKET_RX = re.compile(r"""(?:^|[\s(\[*_~"'“‘>])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{1,29}[A-Za-z0-9ÇĞİÖŞÜçğıöşü])""")
 ON_ETIKET_RX = re.compile(r"^\s*\[(KARAR|SORU|UYARI|BİLGİ|BILGI)\]\s*", re.IGNORECASE)
-ODA_HARF_SINIR = 690   # sunucudaki ajan sınırı (700) altında
+ODA_HARF_SINIR = 20000   # sunucu ajan sınırını (700) aşan kısmı kendisi .md eke çevirir; burada yalnız aşırı uzunu kes
+SISTEM_ARALIK = 600      # aynı ajan için hata/zaman aşımı bildirimi en çok bu kadar sn'de bir
+YENIDEN_DENE_BEKLE = 5   # geçici komut hatasında (zaman aşımı değil) bir kez yeniden denemeden önce
 
 
 def katla(s):
@@ -140,6 +146,8 @@ def mesaj_bana_mi(m, ajan_ad, takmalar=(), baglam=(), cevrimici_ajanlar=()):
         return False
     if etiket_norm(m.get("kim")) in adlar:
         return False
+    if m.get("sistem"):   # köprü hata/zaman aşımı bildirimi kimseyi uyandırmaz
+        return False
     sirali = mesaj_hedef_sirasi(m)
     hedefler = {etiket_norm(x) for x in sirali if etiket_norm(x)}
 
@@ -195,7 +203,7 @@ def istem_olustur(m, baglam, ajan_ad, cevrimici_ajanlar=(), ayar=None, birlikte_
     gecmis = "\n".join(satirlar) if satirlar else "(önceki mesaj yok)"
 
     ayar = ayar or {}
-    sinir = max(1, int(ayar.get("ajan_tur_sinir") or 6))
+    sinir = max(1, int(ayar.get("ajan_tur_sinir") or 4))
     zincir = int(ayar.get("ajan_zincir") or 0)
     kalan = max(0, sinir - zincir)
     diger_canlilar = [a["ad"] for a in cevrimici_ajanlar if a.get("cevrimici") and katla(a.get("ad")) != katla(ajan_ad)]
@@ -228,7 +236,7 @@ def istem_olustur(m, baglam, ajan_ad, cevrimici_ajanlar=(), ayar=None, birlikte_
         + "\n"
         f"Son Oda mesajları:\n{gecmis}\n\n"
         "Kurallar:\n"
-        "- KISA YAZ: 1-3 cümle, en çok 500 karakter (sunucu 700'ü reddeder). Sohbet dilinde, düz metin; başlık, kalın yazı, "
+        "- KISA YAZ: 1-3 cümle, en çok 500 karakter (700'ü aşan kısım mesajdan kesilip ek dosyaya konur). Sohbet dilinde, düz metin; başlık, kalın yazı, "
         "madde listesi yok (insan açıkça liste istemedikçe).\n"
         "- Soruya doğrudan cevap ver. Selam, giriş, bağlamı tekrar etme, 'bende iş yok' gibi dolgu, kapanışta soru sorma yok. "
         "Boş onay ('Anlaşıldı', 'Teşekkürler') yazma; söyleyecek yeni bir şey yoksa tek cümle yeter.\n"
@@ -299,15 +307,33 @@ class KhipuOdaKopru:
         self.durum_not = ""
         self._islenen = set()
         self._resp = None
+        self._son_sistem = 0.0
+        self.eski_sn = max(60, int(float(os.environ.get("KHIPU_KOPRU_ESKI_DK", "30")) * 60))
 
     def durdur(self):
+        """Köprüyü durdurur; çağıranı bekletmez. Akış okuması en geç sunucunun bir sonraki nabzında
+        (~20 sn) biter: Windows'ta başka iş parçacığındaki recv'i güvenle kesmenin yolu yok, r.close()
+        da o okumayı beklediği için arka planda yapılır."""
         self.dur.set()
         r = self._resp
-        if r is not None:
+        if r is None:
+            return
+
+        def kapat():
+            try:
+                import socket as _socket
+                gecici = _socket.socket(fileno=r.fp.raw._sock.fileno())
+                try:
+                    gecici.shutdown(_socket.SHUT_RDWR)   # Linux'ta okumayı hemen keser
+                finally:
+                    gecici.detach()
+            except Exception:
+                pass
             try:
                 r.close()
             except Exception:
                 pass
+        threading.Thread(target=kapat, daemon=True).start()
 
     def _durum_oku(self):
         if not self.durum_dosya or not self.durum_dosya.is_file():
@@ -382,13 +408,51 @@ class KhipuOdaKopru:
             if ms:
                 self._durum_yaz(ms[-1]["id"])
 
-    def oda_ayar_acik_mi(self, ayar):
+    def oda_ayar_acik_mi(self, ayar, m=None, baglam=None):
+        """Otomatik yanıt verilebilir mi? Tur sınırı tam dolmuşken son ajan mesajı bu ajana soru
+        sorduysa tek bir kapanış yanıtına izin verilir (sunucu da aynı kuralı uygular)."""
         if not isinstance(ayar, dict):
             return True
         if ayar.get("duraklatildi"):
             return False
-        sinir = max(1, int(ayar.get("ajan_tur_sinir") or 6))
-        return int(ayar.get("ajan_zincir") or 0) < sinir
+        sinir = max(1, int(ayar.get("ajan_tur_sinir") or 4))
+        zincir = int(ayar.get("ajan_zincir") or 0)
+        if zincir < sinir:
+            return True
+        if zincir == sinir and m and m.get("tur") == "ajan" and not m.get("sistem") and baglam:
+            son = next((x for x in reversed(baglam) if not x.get("sistem")), None)
+            return bool(son and son.get("id") == m.get("id"))
+        return False
+
+    def _yeni_mesaj_var_mi(self, m, baglam):
+        """Aynı gönderen bu ajana daha yeni bir mesaj yazdıysa eskisini atla (yenisi tüm bağlamla yanıtlanır)."""
+        gordu = False
+        for x in baglam or []:
+            if x.get("id") == m.get("id"):
+                gordu = True
+                continue
+            if gordu and katla(x.get("kim")) == katla(m.get("kim")) and \
+                    mesaj_bana_mi(x, self.ajan, self.takma, baglam, ()):
+                return True
+        return False
+
+    def _sistem_yaz(self, m, metin):
+        """Kullanıcıya tek, anlamlı hata bildirimi (tur saymaz; aynı ajan için seyrek)."""
+        simdi_z = time.time()
+        if simdi_z - self._son_sistem < SISTEM_ARALIK:
+            print(f"[kopru] Bildirim yazılmadı (az önce yazıldı): {metin[:80]}", flush=True)
+            return
+        self._son_sistem = simdi_z
+        kim = m.get("kim") or "Ekip"
+        self.http("/api/oda", {
+            "kim": self.ajan,
+            "tur": "ajan",
+            "kaynak": "sistem",
+            "kime": kim if m.get("tur") == "insan" else "",
+            "yanit": m.get("id"),
+            "etiket": "uyari",
+            "metin": metin,
+        })
 
     def mesaj_isle(self, m, baglam=None, ayar=None):
         mid = m.get("id")
@@ -415,8 +479,16 @@ class KhipuOdaKopru:
         self._durum_yaz(mid)
         if not mesaj_bana_mi(m, self.ajan, self.takma, baglam, cevrimici_ajanlar):
             return False
-        if not self.oda_ayar_acik_mi(ayar):
-            print(f"[kopru] Oda duraklatıldı/kota kilidi; atlandı: {mid}", flush=True)
+        mz = int(m.get("z") or 0)
+        if mz and time.time() - mz > self.eski_sn:
+            print(f"[kopru] Eski mesaj atlandı ({int((time.time() - mz) // 60)} dk önce yazılmış): {mid}", flush=True)
+            return False
+        if not self.oda_ayar_acik_mi(ayar, m, baglam):
+            neden = "Oda duraklatıldı" if (ayar or {}).get("duraklatildi") else "tur kilidi (insan yazınca açılır)"
+            print(f"[kopru] Yanıt verilmedi, {neden}: {mid}", flush=True)
+            return False
+        if self._yeni_mesaj_var_mi(m, baglam):
+            print(f"[kopru] Aynı göndericiden daha yeni mesaj var; bu atlandı: {mid}", flush=True)
             return False
 
         kim = m.get("kim") or "Ekip"
@@ -426,20 +498,27 @@ class KhipuOdaKopru:
         self.durum_bildir("dusunuyor", f"{kim} mesajına yanıt hazırlıyor…")
         try:
             istem = istem_olustur(m, baglam, self.ajan, cevrimici_ajanlar, ayar, birlikte)
-            alt_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+            alt_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "KHIPU_KOPRU_TETIK": str(mid)}
             ek_bayrak = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            sonuc = surec_calistir(
-                self.komut,
-                istem,
-                self.zaman_asimi,
-                cwd=self.calisma_dizini,
-                env=alt_env,
-                creationflags=ek_bayrak,
-            )
+            for deneme in (1, 2):
+                sonuc = surec_calistir(
+                    self.komut,
+                    istem,
+                    self.zaman_asimi,
+                    cwd=self.calisma_dizini,
+                    env=alt_env,
+                    creationflags=ek_bayrak,
+                )
+                if sonuc.returncode == 0 or (sonuc.stdout or "").strip() or deneme == 2 or self.dur.is_set():
+                    break
+                ilk_hata = ((sonuc.stderr or "").strip().splitlines()[-1:] or [f"çıkış kodu {sonuc.returncode}"])[0]
+                print(f"[kopru] Komut hatası, {YENIDEN_DENE_BEKLE} sn sonra bir kez yeniden deneniyor: {ilk_hata[:160]}",
+                      file=sys.stderr, flush=True)
+                self.dur.wait(YENIDEN_DENE_BEKLE)
             # Ajan MCP üzerinden kendisi zaten Oda'ya yazdıysa ikinci kez gönderme
             kod_s, y_s = self.http(f"/api/oda?limit=10&son_id={urllib.parse.quote(onceki_son_id)}")
             if kod_s == 200 and isinstance(y_s, dict):
-                if any(katla(x.get("kim")) == katla(self.ajan) for x in (y_s.get("mesajlar") or [])):
+                if any(katla(x.get("kim")) == katla(self.ajan) and not x.get("sistem") for x in (y_s.get("mesajlar") or [])):
                     print(f"[kopru] {self.ajan} MCP üzerinden doğrudan yanıtladı [id:{mid}]", flush=True)
                     return True
 
@@ -448,14 +527,8 @@ class KhipuOdaKopru:
             if sonuc.returncode != 0 and not cikti:
                 hata = (sonuc.stderr or "").strip().splitlines()[-1:] or [f"çıkış kodu {sonuc.returncode}"]
                 print(f"[kopru] Komut hatası: {hata[0]}", file=sys.stderr, flush=True)
-                self.http("/api/oda", {
-                    "kim": self.ajan,
-                    "tur": "ajan",
-                    "kime": kim if m.get("tur") == "insan" else "",
-                    "yanit": mid,
-                    "etiket": "uyari",
-                    "metin": f"Şu an yanıt üretemedim ({hata[0][:120]}).",
-                })
+                self._sistem_yaz(m, f"{self.ajan} şu an yanıt üretemedi (iki deneme de hata verdi: {hata[0][:120]}). "
+                                    "Biraz sonra yeniden etiketleyebilirsin.")
                 return False
             if not cikti:
                 return False
@@ -466,6 +539,7 @@ class KhipuOdaKopru:
             kod_y, y_y = self.http("/api/oda", {
                 "kim": self.ajan,
                 "tur": "ajan",
+                "kaynak": "kopru",
                 "kime": hedef_kime,
                 "yanit": mid,
                 "etiket": etiket,
@@ -481,14 +555,8 @@ class KhipuOdaKopru:
             return False
         except subprocess.TimeoutExpired:
             print(f"[kopru] Zaman aşımı ({self.zaman_asimi}s) [id:{mid}]", file=sys.stderr, flush=True)
-            self.http("/api/oda", {
-                "kim": self.ajan,
-                "tur": "ajan",
-                "kime": kim if m.get("tur") == "insan" else "",
-                "yanit": mid,
-                "etiket": "uyari",
-                "metin": f"{self.zaman_asimi} sn içinde yanıt çıkaramadım (iş uzun sürdü ya da ajan yavaş açıldı); daha dar bir soruyla tekrar etiketle.",
-            })
+            self._sistem_yaz(m, f"{self.ajan} {self.zaman_asimi} sn içinde yanıt çıkaramadı, iş yarıda kesildi (soru uzun bir iş "
+                                "istiyor ya da ajan geç açıldı). Daha dar bir soruyla yeniden etiketlersen tekrar dener.")
             return False
         except Exception as h:
             print(f"[kopru] Beklenmeyen hata: {h}", file=sys.stderr, flush=True)
@@ -545,6 +613,10 @@ class KhipuOdaKopru:
                                 continue
                             if satir.startswith("event:"):
                                 olay = satir[6:].strip()
+                            elif satir.startswith("data:") and olay == "hazir":
+                                # Akışa abone olduk: abonelikten hemen önce yazılan mesaj kaçmasın
+                                # (yeniden bağlanma anında yazılanlar akışa düşmez; _islenen tekrarı önler)
+                                self.kacirilanlari_isle()
                             elif satir.startswith("data:") and olay == "oda":
                                 try:
                                     m = json.loads(satir[5:].strip())

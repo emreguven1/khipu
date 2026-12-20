@@ -33,6 +33,7 @@ HATIRLAT_GUN = 3
 SABAH, AKSAM = 9, 22
 TG_INDIRME_MAX = 20 * 1024 * 1024   # Telegram bot API sınırı
 ADRES = os.environ.get("KHIPU_ADRES", "http://localhost:3003")
+TG_API = os.environ.get("KHIPU_TG_API", "https://api.telegram.org").rstrip("/")   # test için değiştirilebilir
 KAPALI = ("bitti", "vazgectik")
 YARDIM = ("<b>Khipu komutları</b>\n"
           "/khipu <i>kısa açıklama</i> — dosyanın altına yaz ya da dosyaya yanıt ver: Khipu'ya yükler\n"
@@ -83,7 +84,7 @@ def yinele(is_, kez=3):
 
 
 def api(metod, veri=None, sure=30):
-    r = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/{metod}",
+    r = urllib.request.Request(f"{TG_API}/bot{TOKEN}/{metod}",
                                data=json.dumps(veri or {}).encode(), headers={"Content-Type": "application/json"})
 
     def oku():
@@ -371,7 +372,7 @@ def dosya_yukle(m, aciklama):
     yol = api("getFile", {"file_id": fid})["file_path"]
 
     def indir():
-        with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{yol}", timeout=180) as c:
+        with urllib.request.urlopen(f"{TG_API}/file/bot{TOKEN}/{yol}", timeout=180) as c:
             return c.read(TG_INDIRME_MAX + 1)
     bayt = yinele(indir)
     aciklama = kisalt(aciklama)

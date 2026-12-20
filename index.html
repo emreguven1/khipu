@@ -553,6 +553,14 @@ aside{width:272px;background:var(--zemin);border-left:1px solid var(--cizgi);dis
 .oda-yanit-bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .oda-yanit-bar button{margin-left:auto;border:none;background:none;cursor:pointer;font-family:var(--mono);font-size:15px;color:var(--soluk);padding:0 4px}
 .oda-yanit-bar button:hover{color:var(--terra)}
+.oda-kilit-bar{display:none;align-items:center;gap:10px;padding:7px 12px;border-left:2px solid var(--terra);background:var(--terra-acik);
+  border-radius:2px;font-size:13px;color:var(--yazi);line-height:1.45}
+.oda-kilit-bar.acik{display:flex}
+.oda-kilit-bar button{margin-left:auto;flex:none;border:1px solid var(--terra);background:#fff;color:var(--terra);cursor:pointer;
+  font-family:var(--mono);font-size:12px;padding:5px 10px;border-radius:2px}
+.oda-kilit-bar button:hover{background:var(--terra);color:#fff}
+.oda-msj.sistem{padding-top:8px;padding-bottom:9px;border-left-color:var(--cizgi-koyu)}
+.oda-msj.sistem .oda-govde{color:var(--soluk);font-size:13px}
 .oda-yaz{display:flex;align-items:flex-end;gap:10px}
 #oda-gir{flex:1;min-width:0;resize:none;border:1px solid var(--cizgi-koyu);background:var(--kagit);color:var(--yazi);border-radius:2px;
   padding:11px 14px;font-family:var(--sans);font-size:15px;line-height:1.45;outline:none;max-height:132px;overflow-y:auto}
@@ -868,7 +876,7 @@ function ustCiz() {
     // rozet: tarihi geçmiş ya da yaklaşan açık kart sayısı; Oda'da ajan duraklatma uyarısı
     const acik = (D.tahtalar[k].kartlar || []).filter(x => !["bitti", "vazgectik", "ajanlar"].includes(x.sutun) && !x.cizili);
     const oa = D.oda_ayar || {};
-    const odaUyari = k === "oda" && (oa.duraklatildi || (oa.ajan_zincir || 0) >= (oa.ajan_tur_sinir || 6));
+    const odaUyari = k === "oda" && (oa.duraklatildi || (oa.ajan_zincir || 0) >= (oa.ajan_tur_sinir || 4));
     return {k, ad, sira: i + 1, gecti: acik.filter(x => tarihDurum(x) === "gecti").length, yakin: acik.filter(x => tarihDurum(x) === "yakin").length, odaUyari};
   });
   yenile($("#sekmeler"), JSON.stringify([aktif, sekmeler]), () => sekmeler.map(({k, ad, sira, gecti, yakin, odaUyari}) => {
@@ -883,8 +891,8 @@ function ustCiz() {
   const odaArac = $("#oda-araclar");
   odaArac.classList.toggle("on", !!t.odali);
   if (t.odali) {
-    const oa = D.oda_ayar || {duraklatildi: false, ajan_zincir: 0, ajan_tur_sinir: 6};
-    const sinir = Math.max(1, oa.ajan_tur_sinir || 6), zincir = oa.ajan_zincir || 0;
+    const oa = D.oda_ayar || {duraklatildi: false, ajan_zincir: 0, ajan_tur_sinir: 4};
+    const sinir = Math.max(1, oa.ajan_tur_sinir || 4), zincir = oa.ajan_zincir || 0;
     const durdu = !!oa.duraklatildi || zincir >= sinir;
     const turEl = $("#oda-tur"), durBtn = $("#oda-duraklat"), sinirSec = $("#oda-sinir");
     turEl.classList.toggle("durdu", durdu);
@@ -1649,7 +1657,9 @@ function odaMenuGuncelle() {
   const es = /(?:^|[\s(])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]*)$/.exec(sol);
   if (!es) return odaMenuKapat();
   const aranan = es[1].toLocaleLowerCase("tr");
-  const adaylar = odaKatilimcilar().filter(u => !aranan || u.ad.toLocaleLowerCase("tr").includes(aranan));
+  // başı eşleşenler önce (ör. @her → önce o adla başlayan ajan, sonra herkes); sıra kararlı kalır
+  const adaylar = odaKatilimcilar().filter(u => !aranan || u.ad.toLocaleLowerCase("tr").includes(aranan))
+    .map((u, i) => [u.ad.toLocaleLowerCase("tr").startsWith(aranan) ? 0 : 1, i, u]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
   if (!adaylar.length) return odaMenuKapat();
   odaMenu = {acik: true, bas: pos - es[1].length - 1, son: pos, adaylar, idx: Math.max(0, Math.min(odaMenu.idx, adaylar.length - 1))};
   menu.replaceChildren(...adaylar.map((u, i) => {
@@ -1901,8 +1911,9 @@ function odaKabukKur() {
   const menu = el("div", {class: "oda-etiket-menu", id: "oda-etiket-menu"});
   const dusBar = el("div", {class: "oda-dusunuyor", id: "oda-dusunuyor"});
   const yanitBar = el("div", {class: "oda-yanit-bar", id: "oda-yanit-bar"});
+  const kilitBar = el("div", {class: "oda-kilit-bar", id: "oda-kilit-bar", role: "status"});
   const inp = el("textarea", {
-    id: "oda-gir", rows: "1", maxlength: 1200,
+    id: "oda-gir", rows: "1", maxlength: 200000,
     placeholder: odaBen.tanindi ? `${odaBen.ad} olarak yaz… (@ ile etiketle)` : "Oda'ya yaz… (@ ile etiketle)"
   });
   const yolla = async () => {
@@ -1949,7 +1960,7 @@ function odaKabukKur() {
     if (e.key === "Escape") { if (odaYanit) { odaYanit = null; odaYanitCiz(); } else inp.blur(); }
   });
   const alt = el("div", {class: "oda-alt"},
-    el("div", {class: "oda-alt-ic"}, menu, dusBar, yanitBar,
+    el("div", {class: "oda-alt-ic"}, menu, kilitBar, dusBar, yanitBar,
       el("div", {class: "oda-bekleyen", id: "oda-bekleyen"}),
       el("div", {class: "oda-yaz"},
         el("button", {type: "button", id: "oda-ek-btn", text: "📎",
@@ -1963,11 +1974,30 @@ function odaKabukKur() {
   odaBekleyenCiz();
 }
 
+// Tur kilidi / duraklatma: hata yağmuru yerine yazma kutusunun üstünde tek, kalıcı bilgi satırı
+function odaKilitCiz() {
+  const bar = $("#oda-kilit-bar");
+  if (!bar) return;
+  const oa = D.oda_ayar || {};
+  const sinir = Math.max(1, oa.ajan_tur_sinir || 4), zincir = oa.ajan_zincir || 0;
+  const yazi = oa.duraklatildi
+    ? "Ajanlar duraklatıldı: otomatik yanıt vermiyorlar. Bir mesaj yazman ya da devam ettirmen yeterli."
+    : zincir >= sinir
+      ? `Ajanlar üst üste ${sinir} kez kendi aralarında yanıtlaştı ve durdu. Yeni bir mesaj yazman ya da devam ettirmen yeterli.`
+      : "";
+  if (bar.dataset.yazi === yazi) return;
+  bar.dataset.yazi = yazi;
+  bar.classList.toggle("acik", !!yazi);
+  bar.replaceChildren(...(yazi ? [el("span", {text: yazi}),
+    el("button", {type: "button", text: "▶ Devam ettir", onclick: () => gonder({tip: "oda_duraklat", duraklatildi: false})})] : []));
+}
+
 function odaCiz() {
   odaKabukKur();
   odaDurumCiz();
   const akis = $("#oda-akis"), sutun = $("#oda-sutun"), inp = $("#oda-gir");
-  if (inp && D.sinir && D.sinir.oda_harf) inp.maxLength = D.sinir.oda_harf;
+  if (inp && D.sinir && (D.sinir.oda_uzun || D.sinir.oda_harf)) inp.maxLength = D.sinir.oda_uzun || D.sinir.oda_harf;
+  odaKilitCiz();
   const mesajlar = D.oda || [];
   const altta = !odaSonSayi || (akis.scrollHeight - akis.scrollTop - akis.clientHeight) < 56;
   const byId = new Map(mesajlar.map(m => [m.id, m]));
@@ -1992,10 +2022,10 @@ function odaCiz() {
           if (r && r.mesaj) bildir(r.mesaj);
         }})),
         el("button", {type: "button", class: "oda-tanit-btn", text: "İptal", onclick: () => { odaKimDuzenleId = null; odaCiz(); }})) : null;
-      return el("div", {class: `oda-msj ${m.tur === "ajan" ? "ajan" : "insan"} e-${m.etiket || "bilgi"}`, "data-oid": m.id},
+      return el("div", {class: `oda-msj ${m.tur === "ajan" ? "ajan" : "insan"} e-${m.etiket || "bilgi"}${m.sistem ? " sistem" : ""}`, "data-oid": m.id},
         el("div", {class: "oda-ust"},
           el("span", {class: "oda-kim", text: m.kim}),
-          m.tur === "ajan" ? el("span", {class: "oda-etiket-tip", text: "ajan"}) : null,
+          m.tur === "ajan" ? el("span", {class: "oda-etiket-tip", text: m.sistem ? "bildirim" : "ajan"}) : null,
           eksikHedef.length ? el("span", {class: "oda-kime", text: "→ " + eksikHedef.map(x => "@" + x).join(" ")}) : null,
           etkAd ? el("span", {class: "oda-etk " + m.etiket, text: etkAd}) : null,
           el("span", {class: "oda-saat", text: m.saat || ""}),

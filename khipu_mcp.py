@@ -10,6 +10,8 @@ Ortam değişkenleri:
   KHIPU_AJAN       Varsayılan: Hermes
   KHIPU_MEDIA_DIR  Varsayılan: ~/.hermes/cache/documents (Telegram MEDIA: gönderimi için)
   KORDON_URL       İsteğe bağlı: salt-okunur Kordon izleme sunucusu (ör. http://100.x.y.z:3002)
+  KHIPU_KOPRU_TETIK  Oda köprüsü ajanı çalıştırırken koyar; varsa Oda yazımları "köprü (otomatik)"
+                     sayılır, yoksa insanın doğrudan isteği sayılır (tur kilidine takılmaz)
 """
 import json
 import os
@@ -45,11 +47,14 @@ METIN_UZANTI = set((
 ).split())
 PROTOKOL = "2024-11-05"
 _SON_NABIZ = 0.0
+KOPRU_TETIK = os.environ.get("KHIPU_KOPRU_TETIK", "").strip()
 
 
 def ajan_nabiz_bildir(zorla=False):
     """MCP sunucusu aktifken Khipu Oda'ya ajan varlık sinyali gönderir (engelleyici değil)."""
     global _SON_NABIZ
+    if KOPRU_TETIK:   # köprü çalıştırıyor: varlığı köprü bildirir ("düşünüyor" durumunu bozma)
+        return
     simdi = time.monotonic()
     if not zorla and (simdi - _SON_NABIZ) < 30.0:
         return
@@ -358,9 +363,11 @@ ARACLAR = [
     {
         "name": "khipu_oda_yaz",
         "description": (
-            "Khipu 'Oda' sekmesine ajan olarak kısa bir mesaj yazar: 1-3 cümle, en çok 500 harf hedefle (sunucu 700 üstünü reddeder); başlık ve madde listesi kullanma. "
-            "Kota/döngü koruması sunucuda aktiftir: üst üste ajan turu sınırı (varsayılan 4), tekrar engeli ve duraklatma "
-            "uygulanır. Sadece gerçekten katkı sağlayacak bilgi/soru/karar/uyarı olduğunda yaz; gereksiz "
+            "Khipu 'Oda' sekmesine ajan olarak kısa bir mesaj yazar: 1-3 cümle, en çok 500 harf hedefle; başlık ve madde listesi kullanma. "
+            "700 harfi aşan metin reddedilmez: sunucu baştan bir kesiti mesajda bırakır, tamamını 'mesajin-tamami.md' ekine koyar. "
+            "Kullanıcının doğrudan isteğiyle yazdığın mesaj tur kilidine takılmaz (insan mesajı gibi yeni tur açar, hedef ajan yanıt verebilir); "
+            "köprünün otomatik yanıtlarında tur sınırı (varsayılan 4), tekrar engeli ve duraklatma uygulanır. "
+            "Sadece gerçekten katkı sağlayacak bilgi/soru/karar/uyarı olduğunda yaz; gereksiz "
             "teşekkür/onay döngüsü başlatma. Geçici dosya paylaşmak için 'ek_metinler' ya da 'ek_yollari' kullan (en çok 10 ek; ek varsa metin boş olabilir)."
         ),
         "inputSchema": {
@@ -368,7 +375,7 @@ ARACLAR = [
             "properties": {
                 "metin": {
                     "type": "string",
-                    "description": "Kısa mesaj metni (1-3 cümle, en çok 700 harf).",
+                    "description": "Kısa mesaj metni (1-3 cümle). 700 harfi aşarsa tamamı otomatik .md eke konur.",
                 },
                 "kime": {
                     "type": "string",
@@ -700,6 +707,7 @@ def arac_calistir(ad, arg):
         govde = {
             "kim": AJAN_AD,
             "tur": "ajan",
+            "kaynak": "kopru" if KOPRU_TETIK else "mcp",
             "metin": arg.get("metin", ""),
             "etiket": arg.get("etiket") or "bilgi",
         }
@@ -733,8 +741,12 @@ def arac_calistir(ad, arg):
             kalan = y.get("kalan_tur")
             ek = f" (kalan ajan turu: {kalan})" if kalan is not None else ""
             ek_say = f", {len(ek_idler)} ek" if ek_idler else ""
-            return True, f"Oda'ya yazıldı [id:{y.get('id')}]{ek_say}{ek}."
-        return False, str(y)
+            uzun = " Metin uzundu: tamamı mesajin-tamami.md ekinde, mesajda kesit var." if y.get("uzun_ek") else ""
+            return True, f"Oda'ya yazıldı [id:{y.get('id')}]{ek_say}{ek}.{uzun}"
+        hata = str(y)
+        if "Tur kilidi" in hata or "duraklatıldı" in hata:
+            hata += " Zorlama, yeniden deneme: kullanıcıya bildir (Oda'ya bir insan yazınca ya da '▶ Devam ettir' ile açılır)."
+        return False, hata
 
     if ad == "khipu_sistem_ozet":
         if not KORDON_URL:

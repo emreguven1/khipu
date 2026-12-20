@@ -54,6 +54,15 @@ def _float_env(ad, varsayilan):
 ODA_AJAN_BEKLE = _float_env("KHIPU_ODA_BEKLE", 2.0)
 ODA_AJAN_HARF = int(_float_env("KHIPU_ODA_AJAN_HARF", 700))   # ajan mesajı kısa olsun (insan: ODA_HARF)
 ODA_AJAN_ZAMAN_ASIMI = int(_float_env("KHIPU_AJAN_ZAMAN_ASIMI", 90))
+# Sınırı aşan mesaj reddedilmez: tamamı .md oda ekine konur, mesajda baştan bir kesit kalır.
+ODA_UZUN_MAX = int(_float_env("KHIPU_ODA_UZUN_MAX", 200000))
+ODA_UZUN_EK_AD = "mesajin-tamami.md"
+# Köprü (otomatik yanıt) dışındaki ajan yazımı = insanın kendi ajanına verdiği doğrudan istek.
+# Tur kilidine takılmaz; yine de kaçak döngüye karşı ajan başına pencere sınırı var.
+ODA_DOGRUDAN_MAX = int(_float_env("KHIPU_ODA_DOGRUDAN_MAX", 8))
+ODA_DOGRUDAN_PENCERE = 600
+ODA_KOPRU_PENCERE = 150          # köprü "düşünüyor" dedikten sonra bu kadar sn içinde gelen yazım otomatik sayılır
+ODA_SISTEM_ARALIK = 120          # köprünün hata/zaman aşımı bildirimi: ajan başına bu kadar sn'de bir
 ODA_SSE_MAX = 32
 ODA_ETIKETLER = ("bilgi", "soru", "karar", "uyari")
 TZ = datetime.timezone(datetime.timedelta(hours=3))
@@ -258,6 +267,7 @@ OLAYLAR = []          # arka plan değişiklik günlüğü (UI'da gösterilmez; 
 _OLAY_YAZILAN = 0
 ODA = []              # 5. sekme: ekip + ajan ortak konuşma odası (kota korumalı)
 _ODA_SON_ZAMAN = {}   # katla(kim) -> (epoch, metin): spam / tekrar koruması
+_ODA_DOGRUDAN = {}    # katla(kim) -> [epoch...]: insan isteğiyle (köprü dışı) ajan yazımları
 # @etiket: önünde boşluk ya da markdown işareti (**@Ad**, _@Ad_, (@Ad), "@Ad") olabilir; `@Ad` (kod) etiket sayılmaz
 _ODA_ETIKET_RX = re.compile(r"""(?:^|[\s(\[*_~"'“‘>])@([A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]{1,29}[A-Za-z0-9ÇĞİÖŞÜçğıöşü])""")
 
@@ -960,7 +970,16 @@ def ajan_durum_guncelle(o):
         takma = takma[:5]
     else:
         takma = list(onceki.get("takma") or [])
-    son_z = 0 if durum == "cevrimdisi" else int(time.time())
+    simdi_z = int(time.time())
+    kopru_z = int(onceki.get("kopru_z") or 0)
+    if kaynak == "kopru":
+        kopru_z = simdi_z if durum == "dusunuyor" else 0
+    elif onceki.get("durum") == "dusunuyor" and kopru_z and simdi_z - kopru_z <= ODA_KOPRU_PENCERE \
+            and durum == "hazir":
+        # Köprünün çalıştırdığı ajan MCP aracı çağırınca "hazir" nabzı gelir; bu, köprünün
+        # "düşünüyor" durumunu silmesin (yoksa ekranda gösterge söner, yazımı da doğrudan sanılır).
+        durum, not_m, kaynak = "dusunuyor", onceki.get("not") or "", "kopru"
+    son_z = 0 if durum == "cevrimdisi" else simdi_z
     AJAN_DURUM[anahtar] = {
         "ad": kim,
         "durum": durum,
@@ -969,8 +988,16 @@ def ajan_durum_guncelle(o):
         "kaynak": kaynak,
         "takma": takma,
         "son_okuma_z": int(onceki.get("son_okuma_z") or 0),
+        "kopru_z": kopru_z,
     }
     return AJAN_DURUM[anahtar]
+
+
+def ajan_kopruyle_calisiyor(kim):
+    """Ajanın köprüsü şu an bir Oda mesajına yanıt üretiyor mu (yazımı otomatik tur sayılır)?"""
+    v = AJAN_DURUM.get(katla(kim)) or {}
+    kz = int(v.get("kopru_z") or 0)
+    return v.get("durum") == "dusunuyor" and kz > 0 and (time.time() - kz) <= ODA_KOPRU_PENCERE
 
 
 def ajan_okudu_isaretle(ajan_ad):
@@ -1106,8 +1133,65 @@ def oda_olay_yayinla(mesaj):
                 pass
 
 
+def oda_kirp(metin, sinir):
+    """Uzun metni mümkünse cümle/satır sonundan keser (tamamı ayrıca ek olarak saklanır)."""
+    if len(metin) <= sinir:
+        return metin
+    parca = metin[: max(1, sinir - 2)]
+    son = max(parca.rfind(". "), parca.rfind(".\n"), parca.rfind("? "), parca.rfind("! "), parca.rfind("\n"))
+    if son >= sinir // 2:
+        parca = parca[: son + 1]
+    return parca.rstrip() + " …"
+
+
+def oda_metin_eke_yaz(metin, kim):
+    """Mesajın tamamını geçici Oda ekine (.md) yazar; ek kaydını döndürür. kilit içinde çağır."""
+    bayt = metin.encode("utf-8")
+    oda_ek_yer_ac(len(bayt))
+    os.makedirs(ODA_EK_DIZIN, exist_ok=True)
+    eid = yeni_id()
+    gecici = oda_ek_yolu(eid) + ".part"
+    with open(gecici, "wb") as f:
+        f.write(bayt)
+    os.replace(gecici, oda_ek_yolu(eid))
+    return {"id": eid, "ad": ODA_UZUN_EK_AD, "boyut": len(bayt)}
+
+
+def _oda_red(kim, tur, neden, kod="red"):
+    """Reddedilen Oda yazımını sunucu günlüğüne (docker logs) bırakır; mesaj metnini yazmaz."""
+    print(f"[oda] {kod}: {tur} {kim!r}: {neden}", flush=True)
+    h = Hata(neden)
+    h.kod = kod
+    return h
+
+
+def _oda_ajan_turu(o, kim):
+    """Ajan yazımının türü: 'sistem' (köprü hata bildirimi), 'kopru' (otomatik yanıt) ya da
+    'dogrudan' (insan kendi ajanına yazdırıyor; MCP'den, köprü çalışmıyorken)."""
+    kaynak = str(o.get("kaynak") or "").strip().lower()
+    if kaynak == "sistem":
+        return "sistem"
+    if kaynak == "kopru" or ajan_kopruyle_calisiyor(kim):
+        return "kopru"
+    return "dogrudan"
+
+
+def _kapanis_yaniti_mi(kim, yanit):
+    """Tur sınırı tam dolmuşken son ajan mesajı bu ajana soru sorduysa tek bir kapanış yanıtı serbest."""
+    son = next((m for m in reversed(ODA) if not m.get("sistem")), None)
+    if not son or son.get("tur") != "ajan" or katla(son.get("kim")) == katla(kim):
+        return False
+    if yanit and yanit != son["id"]:
+        return False
+    return bool(_mesaj_hedef_anahtarlar(son) & _ajan_eslesen_adlar(kim))
+
+
 def oda_mesaj_ekle(o):
-    """Oda'ya mesaj ekler. Ajanlar için kota/döngü/bekleme/tekrar korumalarını zorunlu uygular."""
+    """Oda'ya mesaj ekler. Ajanlar için kota/döngü/bekleme/tekrar korumalarını zorunlu uygular.
+
+    Tur kilidi yalnız köprülerin otomatik yanıt zincirini durdurur. İnsanın kendi ajanına doğrudan
+    yazdırdığı mesaj (MCP, köprü çalışmıyorken) insan mesajı gibi zinciri sıfırlar; köprünün hata
+    bildirimi ('sistem') tur saymaz. Sınırı aşan metin reddedilmez, tamamı .md eke konur."""
     tur = "insan" if o.get("tur") == "insan" else "ajan"
     ham_ip = ip_norm(o.get("_ip"))
     if ham_ip:
@@ -1127,11 +1211,13 @@ def oda_mesaj_ekle(o):
     metin = "".join(c for c in metin if c in "\n\t" or ord(c) >= 32)
     ekler = oda_ekleri_coz(o.get("ekler"))
     if not metin and not ekler:
-        raise Hata("Mesaj boş olamaz")
-    if len(metin) > ODA_HARF:
-        raise Hata(f"Mesaj en çok {ODA_HARF} harf olabilir ({len(metin)} yazıldı)")
-    if tur == "ajan" and len(metin) > ODA_AJAN_HARF:
-        raise Hata(f"Ajan mesajı en çok {ODA_AJAN_HARF} harf olabilir ({len(metin)} yazıldı); kısalt, ayrıntıyı dosya ekine koy")
+        raise _oda_red(kim, tur, "Mesaj boş olamaz", "bos")
+    if len(metin) > ODA_UZUN_MAX:
+        raise _oda_red(kim, tur, f"Mesaj çok uzun ({len(metin)} harf; en çok {ODA_UZUN_MAX}). Dosya olarak ekle.", "uzun")
+    harf_siniri = ODA_AJAN_HARF if tur == "ajan" else ODA_HARF
+    uzun = len(metin) > harf_siniri
+    if uzun and len(ekler) >= ODA_EK_MAX:
+        raise _oda_red(kim, tur, f"Mesaj {harf_siniri} harften uzun ve ek yeri dolu ({ODA_EK_MAX}); kısalt ya da bir eki çıkar", "uzun")
     yanit = str(o.get("yanit") or "").strip() or None
     ref_m = next((m for m in ODA if m["id"] == yanit), None) if yanit else None
     if yanit and not ref_m:
@@ -1161,23 +1247,62 @@ def oda_mesaj_ekle(o):
 
     ayar = D.setdefault("oda_ayar", {"duraklatildi": False, "ajan_zincir": 0, "ajan_tur_sinir": ODA_AJAN_TUR_MAX})
     sinir = max(1, int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX))
+    zincir = int(ayar.get("ajan_zincir") or 0)
     simdi_f = time.time()
+    ajan_tur = None
+    son_tur = False
 
+    anahtar = katla(kim)
+    pencere = None
+    if tur == "ajan":   # 1) yalnız denetim: hiçbir durum değişmez
+        ajan_tur = _oda_ajan_turu(o, kim)
+        if ajan_tur == "sistem":
+            son_sistem = _ODA_SON_ZAMAN.get(anahtar + "\0sistem")
+            if son_sistem and simdi_f - son_sistem[0] < ODA_SISTEM_ARALIK:
+                raise _oda_red(kim, tur, "Bu ajanın hata bildirimi az önce yazıldı (tekrar edilmedi)", "sistem_tekrar")
+            etiket = "uyari"
+        else:
+            if ayar.get("duraklatildi"):
+                raise _oda_red(kim, tur, "Oda duraklatıldı: ajanlar susturuldu. Bir ekip üyesi Oda'da '▶ Devam ettir'e basana ya da yazana kadar ajan mesajı gitmez.", "duraklatildi")
+            if ajan_tur == "kopru" and zincir >= sinir:
+                if zincir == sinir and _kapanis_yaniti_mi(kim, yanit):
+                    son_tur = True
+                else:
+                    raise _oda_red(kim, tur, f"Tur kilidi: ajanlar üst üste {sinir} kez otomatik yanıtlaştı. Bir ekip üyesi yazana ya da '▶ Devam ettir'e basana kadar otomatik yanıtlar durdu.", "tur_kilidi")
+            onceki = _ODA_SON_ZAMAN.get(anahtar)
+            if onceki:
+                oz, om = onceki
+                if om == metin and (simdi_f - oz) < 60:
+                    raise _oda_red(kim, tur, "Aynı mesaj az önce gönderildi (tekrar engellendi)", "tekrar")
+                if ODA_AJAN_BEKLE > 0 and (simdi_f - oz) < ODA_AJAN_BEKLE:
+                    raise _oda_red(kim, tur, f"Çok hızlı mesaj gönderildi; {ODA_AJAN_BEKLE:g} sn bekle", "hizli")
+            if ajan_tur == "dogrudan":
+                pencere = [z for z in _ODA_DOGRUDAN.get(anahtar, []) if simdi_f - z < ODA_DOGRUDAN_PENCERE]
+                if len(pencere) >= ODA_DOGRUDAN_MAX:
+                    raise _oda_red(kim, tur, f"{kim} son {ODA_DOGRUDAN_PENCERE // 60} dakikada {ODA_DOGRUDAN_MAX} doğrudan mesaj yazdı; biraz bekle ya da bir ekip üyesi Oda'ya yazsın.", "dogrudan_sinir")
+
+    if uzun:   # 2) uzun metnin tamamı eke (alan doluysa burada reddedilir, durum hâlâ değişmemiştir)
+        ek = oda_metin_eke_yaz(metin, kim)
+        not_yazi = f"\n\n(Mesajın tamamı ekte: {ODA_UZUN_EK_AD})"
+        metin_tam = metin
+        metin = oda_kirp(metin, harf_siniri - len(not_yazi)) + not_yazi
+        ekler = ekler + [ek]
+    else:
+        metin_tam = metin
+
+    # 3) durum güncelle
     if tur == "ajan":
-        if ayar.get("duraklatildi"):
-            raise Hata("Oda duraklatıldı (ajanlar susturuldu). Bir ekip üyesi devam ettirene kadar bekle.")
-        if ayar.get("ajan_zincir", 0) >= sinir:
-            raise Hata(f"Kota koruması: üst üste {sinir} ajan turu doldu. Bir ekip üyesi yazana ya da 'Devam ettir'e basana kadar ajanlar durdu.")
-        anahtar = katla(kim)
-        onceki = _ODA_SON_ZAMAN.get(anahtar)
-        if onceki:
-            oz, om = onceki
-            if om == metin and (simdi_f - oz) < 60:
-                raise Hata("Aynı mesaj az önce gönderildi (tekrar engellendi)")
-            if ODA_AJAN_BEKLE > 0 and (simdi_f - oz) < ODA_AJAN_BEKLE:
-                raise Hata(f"Çok hızlı mesaj gönderildi; {ODA_AJAN_BEKLE:g} sn bekle")
-        _ODA_SON_ZAMAN[anahtar] = (simdi_f, metin)
-        ayar["ajan_zincir"] = int(ayar.get("ajan_zincir", 0)) + 1
+        if ajan_tur == "sistem":
+            _ODA_SON_ZAMAN[anahtar + "\0sistem"] = (simdi_f, "")
+        else:
+            _ODA_SON_ZAMAN[anahtar] = (simdi_f, metin_tam)
+            if ajan_tur == "kopru":
+                ayar["ajan_zincir"] = zincir + 1
+            else:
+                # İnsanın isteğiyle yazıldı: insan mesajı gibi yeni bir sohbet açar (hedef ajan yanıt verebilsin)
+                pencere.append(simdi_f)
+                _ODA_DOGRUDAN[anahtar] = pencere
+                ayar["ajan_zincir"] = 0
     else:
         ayar["ajan_zincir"] = 0
         ayar["duraklatildi"] = False
@@ -1196,13 +1321,24 @@ def oda_mesaj_ekle(o):
     }
     if kimeler:
         m["kimeler"] = kimeler
+    if ajan_tur:
+        m["kaynak"] = ajan_tur
+    if ajan_tur == "sistem":
+        m["sistem"] = True
+    if son_tur:
+        m["son_tur"] = True
     if ekler:
         m["ekler"] = ekler
         for e in ekler:
             ODA_EK_BEKLEYEN.pop(e["id"], None)
     ODA.append(m)
     if tur == "ajan":
-        ajan_durum_guncelle({"kim": kim, "durum": "hazir", "not": ""})
+        if ajan_kopruyle_calisiyor(kim):
+            # Köprü hâlâ bu ajanı çalıştırıyor: "düşünüyor" penceresini kapatma (yoksa aynı çalıştırmadaki
+            # ikinci yazım doğrudan sayılıp tur sayacını sıfırlardı); köprü bitince kendisi "hazir" der.
+            AJAN_DURUM[katla(kim)]["son_gorulme"] = int(time.time())
+        else:
+            ajan_durum_guncelle({"kim": kim, "durum": "hazir", "not": ""})
     if len(ODA) > ODA_MAX:
         del ODA[:-ODA_MAX]
         oda_dosya_yenile()
@@ -1216,7 +1352,10 @@ def oda_mesaj_ekle(o):
     oda_olay_yayinla(m)
     hedef_ek = (" → " + ", ".join(f"@{x}" for x in kimeler)) if kimeler else ""
     ek_yazi = (f" [+{len(ekler)} dosya: " + ", ".join(e["ad"] for e in ekler) + "]") if ekler else ""
-    olay_yaz("oda_yaz", "oda", f"Oda mesajı ({tur}{hedef_ek}): {kisa(metin, 80)}{kisa(ek_yazi, 120)}", kim=kim, id=m["id"])
+    tur_yazi = tur if not ajan_tur else f"{tur}/{ajan_tur}"
+    olay_yaz("oda_yaz", "oda", f"Oda mesajı ({tur_yazi}{hedef_ek}): {kisa(metin, 80)}{kisa(ek_yazi, 120)}", kim=kim, id=m["id"])
+    if tur == "ajan" and ajan_tur == "kopru" and int(ayar.get("ajan_zincir") or 0) >= sinir and zincir < sinir:
+        print(f"[oda] tur kilidi devrede ({sinir} otomatik ajan turu)", flush=True)
     return m
 
 
@@ -1364,7 +1503,9 @@ def oda_metin(limit=20, son_id=None, kime=None, etiket=None, yalniz_etiket=False
     ayar = D.get("oda_ayar") or {}
     sinir = int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX)
     zincir = int(ayar.get("ajan_zincir") or 0)
-    durum = "DURAKLATILDI" if ayar.get("duraklatildi") else ("KOTA KİLİDİ (insan onayı bekleniyor)" if zincir >= sinir else f"açık (ajan turu: {zincir}/{sinir})")
+    durum = ("DURAKLATILDI (ajan mesajı gitmez; bir ekip üyesi devam ettirmeli)" if ayar.get("duraklatildi") else
+             (f"TUR KİLİDİ: {sinir} otomatik ajan turu doldu, köprüler susuyor; insan mesajı ya da insanın kendi ajanına "
+              "verdiği doğrudan istek yeni tur açar" if zincir >= sinir else f"açık (otomatik ajan turu: {zincir}/{sinir})"))
     bas = f"# Khipu Oda ({datetime.datetime.now(TZ).strftime('%d.%m.%Y %H:%M')}) — {durum}"
     alt = f"Gösterilen: {len(liste)}/{toplam}" + (f" (hedef: {kime})" if kime else "") + (f" (son_id sonrası)" if son_id else "")
     if not liste:
@@ -1375,7 +1516,8 @@ def oda_metin(limit=20, son_id=None, kime=None, etiket=None, yalniz_etiket=False
         hedef = (" → " + ", ".join(f"@{x}" for x in kimeler)) if kimeler else ""
         et = f" [{m['etiket'].upper()}]" if m.get("etiket") and m["etiket"] != "bilgi" else ""
         yn = f" (yanıt:{m['yanit']})" if m.get("yanit") else ""
-        satirlar.append(f"- [{m['saat']}] [{m['tur'].upper()}] {m['kim']}{hedef}{et}{yn} [id:{m['id']}]: {m['metin']}")
+        tur_e = "SİSTEM" if m.get("sistem") else m["tur"].upper()
+        satirlar.append(f"- [{m['saat']}] [{tur_e}] {m['kim']}{hedef}{et}{yn} [id:{m['id']}]: {m['metin']}")
         for e in m.get("ekler") or []:
             satirlar.append(oda_ek_satiri(e))
     return "\n".join(satirlar) + "\n"
@@ -2590,7 +2732,13 @@ def islem(o):
         m = oda_mesaj_ekle(o)
         ayar = D.get("oda_ayar") or {}
         sinir = int(ayar.get("ajan_tur_sinir") or ODA_AJAN_TUR_MAX)
-        return {"id": m["id"], "ajan_zincir": ayar.get("ajan_zincir", 0), "kalan_tur": max(0, sinir - ayar.get("ajan_zincir", 0))}
+        sonuc = {"id": m["id"], "ajan_zincir": ayar.get("ajan_zincir", 0), "kalan_tur": max(0, sinir - ayar.get("ajan_zincir", 0))}
+        if m.get("kaynak"):
+            sonuc["kaynak"] = m["kaynak"]
+        uzun_ek = next((e for e in (m.get("ekler") or []) if e.get("ad") == ODA_UZUN_EK_AD), None)
+        if uzun_ek and m["metin"].endswith(f"(Mesajın tamamı ekte: {ODA_UZUN_EK_AD})"):
+            sonuc["uzun_ek"] = uzun_ek["id"]
+        return sonuc
 
     elif tip == "oda_sil":
         mid = o.get("id")
@@ -2726,7 +2874,7 @@ def genel():
         "sinir": {"sutun": SUTUN_KAP, "askida": ASKIDA_KAP, "kart_harf": KART_HARF,
                   "sutun_max": SUTUN_MAX, "yazi_harf": YAZI_HARF, "tarih_harf": TARIH_HARF,
                   "aciklama_harf": ACIKLAMA_HARF, "dosya_max": DOSYA_MAX, "oda_harf": ODA_HARF,
-                  "oda_ek_max": ODA_EK_MAX, "oda_ek_gun": ODA_EK_GUN},
+                  "oda_ek_max": ODA_EK_MAX, "oda_ek_gun": ODA_EK_GUN, "oda_uzun": ODA_UZUN_MAX},
     }
 
 
@@ -4014,7 +4162,10 @@ class Isleyici(BaseHTTPRequestHandler):
                     return self.cevap(201, {"ok": True, "surum": D["surum"], **sonuc})
             self.cevap(404, {"hata": "yok"})
         except Hata as h:
-            self.cevap(400, {"hata": str(h)})
+            hata = {"hata": str(h)}
+            if getattr(h, "kod", None):
+                hata["kod"] = h.kod
+            self.cevap(400, hata)
         except (KeyError, TypeError, ValueError):
             self.cevap(400, {"hata": "İstek bozuk"})
 
@@ -4024,11 +4175,13 @@ def main():
     threading.Thread(target=kaydedici, daemon=True).start()
     threading.Thread(target=bekci, daemon=True).start()
     kirli.set()  # ilk kayıt ya da biçim göçü hemen diske yazılsın
-    try:
-        import khipu_tg
-        khipu_tg.baslat(sys.modules[__name__])
-    except Exception as h:   # Telegram çökse de tahta çalışsın
-        print(f"[telegram] başlatılamadı: {h}", flush=True)
+    def tg_baslat():   # Telegram yavaş ya da erişilemezse tahta/Oda açılışı beklemesin (getMe 90 sn'ye kadar sürebilir)
+        try:
+            import khipu_tg
+            khipu_tg.baslat(sys.modules[__name__])
+        except Exception as h:   # Telegram çökse de tahta çalışsın
+            print(f"[telegram] başlatılamadı: {h}", flush=True)
+    threading.Thread(target=tg_baslat, daemon=True).start()
     def kapan(*_):   # docker stop / Ctrl+C: son saniyedeki değişiklik kaybolmasın
         # Her zaman kaydet: arka planda yarım kalmış bir kayıt varsa (kirli bayrağı inmiş ama dosya
         # henüz yerine konmamış) kaydet() onun bitmesini bekler, sonra son hali yazar.

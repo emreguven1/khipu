@@ -306,7 +306,7 @@ def test_iki_ajan_kendi_kendine_sohbet():
                 "metin": "@aliajan @Hermes Khipu önceliklerini aranızda tartışıp karar verin",
             })
 
-            for _ in range(80):
+            for _ in range(200):
                 ms = http_json(port, "/api/oda")["mesajlar"]
                 if len(ms) >= 4:
                     break
@@ -447,15 +447,16 @@ def test_oda_gecici_ekler():
 
 
 def test_markdown_etiket_ve_kisa_yanit():
-    """**@Ad** gibi biçimli etiketler tanınır, `@Ad` (kod) tanınmaz; uzun yanıt cümle sonundan kesilir."""
+    """**@Ad** gibi biçimli etiketler tanınır, `@Ad` (kod) tanınmaz; aşırı uzun yanıt cümle sonundan kesilir."""
     m = {"kim": "Ali-Ajan", "tur": "ajan", "metin": "**@Ayşe-Ajan** ve (@Hermes) bakın; `@Can-Ajan` örnektir"}
     hedef = khipu_oda_kopru.mesaj_hedefleri(m)
     assert hedef == {khipu_oda_kopru.etiket_norm("Ayşe-Ajan"), "hermes"}, hedef
     assert khipu_oda_kopru.mesaj_bana_mi(m, "Ayşe-Ajan")
     assert not khipu_oda_kopru.mesaj_bana_mi(m, "Can-Ajan")
     uzun = "Bu birinci cümle. " * 60
-    k = khipu_oda_kopru.yanit_kirp(uzun)
-    assert len(k) <= khipu_oda_kopru.ODA_HARF_SINIR + 2 and k.endswith(". …"), k[-20:]
+    assert khipu_oda_kopru.yanit_kirp(uzun) == uzun.strip()   # 700 üstünü artık sunucu eke çevirir
+    k = khipu_oda_kopru.yanit_kirp(uzun, 690)
+    assert len(k) <= 692 and k.endswith(". …"), k[-20:]
 
 
 def test_ajan_mesaji_uzunluk_siniri():
@@ -465,13 +466,14 @@ def test_ajan_mesaji_uzunluk_siniri():
         p = sunucu_baslat(veri, port)
         try:
             http_json(port, "/api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "kısa yanıt"})
-            try:
-                http_json(port, "/api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "x" * 701})
-                raise AssertionError("701 harflik ajan mesajı reddedilmeliydi")
-            except urllib.error.HTTPError as h:
-                assert h.code == 400 and "700" in json.loads(h.read())["hata"]
-            # insan için sınır değişmedi
+            # 700'ü aşan ajan mesajı reddedilmez: kesit mesajda, tamamı .md ekte
+            r = http_json(port, "/api/oda", {"kim": "Hermes", "tur": "ajan", "metin": "x" * 701})
+            assert r.get("uzun_ek"), r
+            m = http_json(port, "/api/oda")["mesajlar"][-1]
+            assert len(m["metin"]) <= 700 and m["ekler"][0]["ad"] == "mesajin-tamami.md", m
+            # insan için 1200'e kadar olduğu gibi kalır
             http_json(port, "/api/islem", {"tip": "oda_yaz", "tur": "insan", "metin": "y" * 1000})
+            assert http_json(port, "/api/oda")["mesajlar"][-1]["metin"] == "y" * 1000
         finally:
             p.kill()
             p.wait()
